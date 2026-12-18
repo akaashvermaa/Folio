@@ -1,0 +1,397 @@
+import { CategoryMeta, DocumentCategory, FileCapabilities } from '../types/document';
+
+export const CATEGORY_META: Record<DocumentCategory, CategoryMeta> = {
+  pdf: {
+    id: 'pdf',
+    label: 'PDF Documents',
+    shortLabel: 'PDF',
+    color: '#EF4444',
+    bgColor: 'rgba(239, 68, 68, 0.14)',
+    iconName: 'FileText',
+  },
+  doc: {
+    id: 'doc',
+    label: 'Word & Docs',
+    shortLabel: 'Docs',
+    color: '#3B82F6',
+    bgColor: 'rgba(59, 130, 246, 0.14)',
+    iconName: 'FileType',
+  },
+  sheet: {
+    id: 'sheet',
+    label: 'Sheets & CSV',
+    shortLabel: 'Sheets',
+    color: '#10B981',
+    bgColor: 'rgba(16, 185, 129, 0.14)',
+    iconName: 'Table',
+  },
+  slide: {
+    id: 'slide',
+    label: 'Presentations',
+    shortLabel: 'Slides',
+    color: '#F59E0B',
+    bgColor: 'rgba(245, 158, 11, 0.14)',
+    iconName: 'Presentation',
+  },
+  text: {
+    id: 'text',
+    label: 'Text & Code',
+    shortLabel: 'Text',
+    color: '#8B5CF6',
+    bgColor: 'rgba(139, 92, 246, 0.14)',
+    iconName: 'Code2',
+  },
+  archive: {
+    id: 'archive',
+    label: 'Archives',
+    shortLabel: 'ZIP',
+    color: '#EC4899',
+    bgColor: 'rgba(236, 72, 153, 0.14)',
+    iconName: 'Archive',
+  },
+  image: {
+    id: 'image',
+    label: 'Images',
+    shortLabel: 'Images',
+    color: '#06B6D4',
+    bgColor: 'rgba(6, 182, 212, 0.14)',
+    iconName: 'Image',
+  },
+  other: {
+    id: 'other',
+    label: 'Other Files',
+    shortLabel: 'Other',
+    color: '#64748B',
+    bgColor: 'rgba(100, 116, 139, 0.14)',
+    iconName: 'File',
+  },
+};
+
+export const CATEGORY_ORDER: DocumentCategory[] = [
+  'pdf',
+  'doc',
+  'sheet',
+  'slide',
+  'text',
+  'archive',
+  'image',
+  'other',
+];
+
+interface ExtensionSpec {
+  category: DocumentCategory;
+  mimeType: string;
+  capabilities: FileCapabilities;
+}
+
+const EXTENSION_MAP: Record<string, ExtensionSpec> = {
+  // PDF
+  pdf: {
+    category: 'pdf',
+    mimeType: 'application/pdf',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'pdf' },
+  },
+
+  // Word & Rich Docs
+  docx: {
+    category: 'doc',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'docx' },
+  },
+  doc: {
+    category: 'doc',
+    mimeType: 'application/msword',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'docx' },
+  },
+  rtf: {
+    category: 'doc',
+    mimeType: 'application/rtf',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'text' },
+  },
+  odt: {
+    category: 'doc',
+    mimeType: 'application/vnd.oasis.opendocument.text',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'docx' },
+  },
+
+  // Spreadsheets & Delimited
+  csv: {
+    category: 'sheet',
+    mimeType: 'text/csv',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'spreadsheet' },
+  },
+  tsv: {
+    category: 'sheet',
+    mimeType: 'text/tab-separated-values',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'spreadsheet' },
+  },
+  xlsx: {
+    category: 'sheet',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'spreadsheet' },
+  },
+  xls: {
+    category: 'sheet',
+    mimeType: 'application/vnd.ms-excel',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'spreadsheet' },
+  },
+  ods: {
+    category: 'sheet',
+    mimeType: 'application/vnd.oasis.opendocument.spreadsheet',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'spreadsheet' },
+  },
+
+  // Presentations
+  pptx: {
+    category: 'slide',
+    mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'pptx' },
+  },
+  ppt: {
+    category: 'slide',
+    mimeType: 'application/vnd.ms-powerpoint',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'pptx' },
+  },
+  odp: {
+    category: 'slide',
+    mimeType: 'application/vnd.oasis.opendocument.presentation',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'pptx' },
+  },
+
+  // Text, Markdown, Config & Code
+  txt: {
+    category: 'text',
+    mimeType: 'text/plain',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'text' },
+  },
+  md: {
+    category: 'text',
+    mimeType: 'text/markdown',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'text' },
+  },
+  markdown: {
+    category: 'text',
+    mimeType: 'text/markdown',
+    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'text' },
+  },
+  json: {
+    category: 'text',
+    mimeType: 'application/json',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  xml: {
+    category: 'text',
+    mimeType: 'application/xml',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  yaml: {
+    category: 'text',
+    mimeType: 'application/x-yaml',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  yml: {
+    category: 'text',
+    mimeType: 'application/x-yaml',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  log: {
+    category: 'text',
+    mimeType: 'text/plain',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'text' },
+  },
+  html: {
+    category: 'text',
+    mimeType: 'text/html',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  css: {
+    category: 'text',
+    mimeType: 'text/css',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  js: {
+    category: 'text',
+    mimeType: 'text/javascript',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  ts: {
+    category: 'text',
+    mimeType: 'text/typescript',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  tsx: {
+    category: 'text',
+    mimeType: 'text/typescript',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  jsx: {
+    category: 'text',
+    mimeType: 'text/javascript',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  py: {
+    category: 'text',
+    mimeType: 'text/x-python',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  java: {
+    category: 'text',
+    mimeType: 'text/x-java-source',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  kt: {
+    category: 'text',
+    mimeType: 'text/x-kotlin',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  sql: {
+    category: 'text',
+    mimeType: 'application/sql',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  sh: {
+    category: 'text',
+    mimeType: 'application/x-sh',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  ini: {
+    category: 'text',
+    mimeType: 'text/plain',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+  env: {
+    category: 'text',
+    mimeType: 'text/plain',
+    capabilities: { canView: true, canEdit: true, canExportPdf: false, viewerType: 'text' },
+  },
+
+  // Archives
+  zip: {
+    category: 'archive',
+    mimeType: 'application/zip',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'archive' },
+  },
+  epub: {
+    category: 'archive',
+    mimeType: 'application/epub+zip',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'archive' },
+  },
+
+  // Images
+  png: {
+    category: 'image',
+    mimeType: 'image/png',
+    capabilities: { canView: true, canEdit: false, canExportPdf: true, viewerType: 'image' },
+  },
+  jpg: {
+    category: 'image',
+    mimeType: 'image/jpeg',
+    capabilities: { canView: true, canEdit: false, canExportPdf: true, viewerType: 'image' },
+  },
+  jpeg: {
+    category: 'image',
+    mimeType: 'image/jpeg',
+    capabilities: { canView: true, canEdit: false, canExportPdf: true, viewerType: 'image' },
+  },
+  webp: {
+    category: 'image',
+    mimeType: 'image/webp',
+    capabilities: { canView: true, canEdit: false, canExportPdf: true, viewerType: 'image' },
+  },
+  gif: {
+    category: 'image',
+    mimeType: 'image/gif',
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'image' },
+  },
+};
+
+const MIME_TO_EXTENSION: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/msword': 'doc',
+  'text/csv': 'csv',
+  'text/comma-separated-values': 'csv',
+  'application/csv': 'csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'application/json': 'json',
+  'application/xml': 'xml',
+  'text/xml': 'xml',
+  'application/zip': 'zip',
+  'application/x-zip-compressed': 'zip',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+};
+
+export function extractExtension(filename: string, mimeType?: string): string {
+  const cleanName = filename.split('?')[0].split('#')[0].trim();
+  const lastDot = cleanName.lastIndexOf('.');
+  if (lastDot > 0 && lastDot < cleanName.length - 1) {
+    return cleanName.slice(lastDot + 1).toLowerCase();
+  }
+  if (mimeType) {
+    const normalized = mimeType.split(';')[0].trim().toLowerCase();
+    if (MIME_TO_EXTENSION[normalized]) {
+      return MIME_TO_EXTENSION[normalized];
+    }
+  }
+  return '';
+}
+
+export function categorizeFile(filename: string, mimeType?: string): {
+  extension: string;
+  category: DocumentCategory;
+  mimeType: string;
+  capabilities: FileCapabilities;
+} {
+  const ext = extractExtension(filename, mimeType);
+  const spec = EXTENSION_MAP[ext];
+  if (spec) {
+    return {
+      extension: ext,
+      category: spec.category,
+      mimeType: mimeType || spec.mimeType,
+      capabilities: spec.capabilities,
+    };
+  }
+  return {
+    extension: ext || 'bin',
+    category: 'other',
+    mimeType: mimeType || 'application/octet-stream',
+    capabilities: {
+      canView: false,
+      canEdit: false,
+      canExportPdf: false,
+      viewerType: 'unsupported',
+    },
+  };
+}
+
+export function inferSourceFolder(uriOrPath: string): string {
+  const decoded = decodeURIComponent(uriOrPath || '').toLowerCase();
+  if (decoded.includes('whatsapp')) return 'WhatsApp';
+  if (decoded.includes('telegram')) return 'Telegram';
+  if (decoded.includes('download')) return 'Downloads';
+  if (decoded.includes('documents') || decoded.includes('document')) return 'Documents';
+  if (decoded.includes('doccommand/created')) return 'Created';
+  if (decoded.includes('doccommand/imports')) return 'Imported';
+  if (decoded.includes('dcim') || decoded.includes('pictures')) return 'Pictures';
+  return 'Device';
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function isSupportedDocumentExtension(ext: string): boolean {
+  return Boolean(EXTENSION_MAP[ext.toLowerCase()]);
+}
