@@ -127,7 +127,7 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
   lastScanResult: null,
   darkMode: true,
   recentsWindowDays: 7,
-  pdfQuality: 'balanced',
+  pdfQuality: 'sharp',
   pinnedToolIds: DEFAULT_PINNED_TOOLS,
 
   hydrate: async () => {

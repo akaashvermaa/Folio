@@ -1,15 +1,17 @@
 # Folio — Offline-First Android Document Hub & Utility Suite
 
-**Folio** is a fast, ad-free, offline-first Android document command centre built with **Expo SDK 58 (React Native 0.88 + TypeScript)** and native Android modules. It organizes every document type on your phone in one clean monochrome workspace, opens files cleanly via Android's **Open With** (WhatsApp, Gmail, Files), and includes a full offline PDF/Image/Archive/Data utility toolkit and optional Google Drive folder sync.
+> **Zero ads. Zero accounts. 100% offline.** One fast, pure-monochrome command centre for every PDF, Word, PowerPoint, CSV/Excel, ZIP, Note, and Image on Android.
+
+**[Download Latest Android APK (`v1.0.0`)](https://github.com/akaashvermaa/Phone_Utility/releases/latest)**
 
 ---
 
 ## Core Design Principles
 
-- **Pure Monochrome UI**: Day Mode (`#FFFFFF` background / `#000000` text) and Night Mode (`#000000` background / `#FFFFFF` text) with a smooth 750ms diagonal bottom-left → top-right sweep. Zero blue accents, zero colored badges, zero emojis.
+- **Pure Monochrome UI**: Day Mode (`#FFFFFF` background / `#000000` text) and Night Mode (`#000000` background / `#FFFFFF` text) with a Morphing Eclipse toggle and zero-flicker 850ms radial ink-drop transition. Zero blue accents, zero colored badges, zero emojis.
 - **Crisp Paper Rendering**: Documents (PDF, DOCX, PPTX, CSV/XLSX) always render on clean white paper—never inverted into unreadable dark mode.
-- **120Hz Native UI-Thread Motion**: Built with React Native's native-driver `Animated` (`useNativeDriver: true`) for spring card presses, gliding tab bar indicator, pin micro-pops, spring drawer, and custom monochrome dialogs.
-- **Low Idle RAM**: Heavy document viewers and tool engines are lazy-loaded on demand; PDFs render lazily with configurable quality (`Eco / Balanced / Sharp`).
+- **120Hz Native UI-Thread Motion**: Built with React Native's native-driver `Animated` (`useNativeDriver: true`) for spring card presses, gliding pill tab bar, pin micro-pops, spring drawer, and custom monochrome dialogs.
+- **Mobile-Safe Resource Guardrails**: Lazy-loaded viewers, sequential PDF/ZIP/Image streaming (zero `Promise.all` RAM spikes), single-pass ZIP extraction with zip-bomb caps, WinAnsi PDF text safety, and pre-flight mobile file size limits.
 
 ---
 

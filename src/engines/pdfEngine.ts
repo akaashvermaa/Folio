@@ -1,5 +1,21 @@
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 
+/**
+ * Sanitizes text for PDF StandardFonts (WinAnsi / Latin-1) so symbols like ₹,
+ * smart quotes, em-dashes, bullets, or emojis never crash pdf-lib.
+ */
+export function sanitizeForWinAnsi(input: string): string {
+  return input
+    .replace(/₹/g, 'Rs.')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[—–]/g, '-')
+    .replace(/…/g, '...')
+    .replace(/•/g, '*')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '');
+}
+
 export interface PdfMetadata {
   pageCount: number;
   title?: string;
@@ -52,7 +68,8 @@ export async function createPdfFromText(
   let cursorY = pageHeight - margin;
 
   // Title
-  page.drawText(title.slice(0, 120), {
+  const safeTitle = sanitizeForWinAnsi(title).slice(0, 120) || 'Document';
+  page.drawText(safeTitle, {
     x: margin,
     y: cursorY,
     size: 18,
@@ -61,7 +78,7 @@ export async function createPdfFromText(
   });
   cursorY -= 30;
 
-  const paragraphs = body.split(/\r?\n/);
+  const paragraphs = sanitizeForWinAnsi(body).split(/\r?\n/);
   for (const para of paragraphs) {
     const words = para.split(/\s+/).filter(Boolean);
     if (words.length === 0) {
@@ -116,18 +133,32 @@ export async function createPdfFromText(
 }
 
 /**
- * Merges 2+ PDF byte arrays into a single PDF offline.
+ * Merges 2+ PDFs sequentially (one file in memory at a time) and returns
+ * both output bytes and total pageCount without re-parsing the result.
  */
-export async function mergePdfBytes(pdfList: Uint8Array[]): Promise<Uint8Array> {
+export async function mergePdfSequential(
+  loaders: (() => Promise<Uint8Array>)[]
+): Promise<{ bytes: Uint8Array; pageCount: number }> {
   const merged = await PDFDocument.create();
-  for (const bytes of pdfList) {
+  for (const loadBytes of loaders) {
+    const bytes = await loadBytes();
     const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
     const copiedPages = await merged.copyPages(src, src.getPageIndices());
     for (const page of copiedPages) {
       merged.addPage(page);
     }
   }
-  return merged.save();
+  const pageCount = merged.getPageCount();
+  const outBytes = await merged.save({ useObjectStreams: true });
+  return { bytes: outBytes, pageCount };
+}
+
+/**
+ * Merges 2+ PDF byte arrays into a single PDF offline.
+ */
+export async function mergePdfBytes(pdfList: Uint8Array[]): Promise<Uint8Array> {
+  const { bytes } = await mergePdfSequential(pdfList.map((b) => async () => b));
+  return bytes;
 }
 
 /**
@@ -282,7 +313,7 @@ export async function watermarkPdfBytes(
   const font = await doc.embedFont(StandardFonts.HelveticaBold);
   const pages = doc.getPages();
   const total = pages.length;
-  const cleanWatermark = watermarkText.trim();
+  const cleanWatermark = sanitizeForWinAnsi(watermarkText).trim();
 
   pages.forEach((page, index) => {
     const { width, height } = page.getSize();

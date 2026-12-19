@@ -22,28 +22,29 @@ import {
   Folder,
   FolderUp,
   Menu,
-  Moon,
   Pencil,
   Pin,
   Search,
   Share2,
   Star,
-  Sun,
   Trash2,
   Wrench,
   X,
   Zap,
 } from 'lucide-react-native';
 import { useDocumentStore } from '../../src/store/useDocumentStore';
+import { useThemeTransitionStore } from '../../src/store/useThemeTransitionStore';
 import { showDialog } from '../../src/store/useDialogStore';
 import { getTheme } from '../../src/theme/colors';
 import {
   CATEGORY_META,
   CATEGORY_ORDER,
   cleanTitleWithoutExt,
+  formatFileSize,
 } from '../../src/services/fileCategorizer';
 import { DocumentCategory, DocumentRecord } from '../../src/types/document';
 import { CategoryDrawer } from '../../src/components/CategoryDrawer';
+import { EclipseToggle } from '../../src/components/EclipseToggle';
 import { FileTypeIcon } from '../../src/components/FileTypeIcon';
 import { RenameModal } from '../../src/components/RenameModal';
 import { ALL_TOOLS_META, ToolId } from '../../src/constants/toolsCatalog';
@@ -53,6 +54,8 @@ import {
   SpringPressable,
   SpringSheet,
 } from '../../src/components/Motion';
+
+type DashboardTab = 'recent' | 'folders' | 'exports';
 
 function formatShortDate(timestamp: number): string {
   const date = new Date(timestamp);
@@ -111,6 +114,11 @@ export default function CommandCentreScreen() {
     !activeCollectionId &&
     !activeTagId;
 
+  const totalLibraryBytes = useMemo(
+    () => allDocuments.reduce((sum, d) => sum + Math.max(0, d.sizeBytes), 0),
+    [allDocuments]
+  );
+
   const groupedRecents = useMemo(
     () =>
       CATEGORY_ORDER.map((cat) => ({
@@ -121,15 +129,23 @@ export default function CommandCentreScreen() {
     [recentDocuments]
   );
 
-  const editsCount = useMemo(
+  const exportDocuments = useMemo(
     () =>
       allDocuments.filter(
         (d) => d.sourceFolder === 'Edits' || d.sourceFolder === 'Created'
-      ).length,
+      ),
     [allDocuments]
   );
 
-  const listDocuments = isDashboardView ? recentDocuments : documents;
+  const editsCount = exportDocuments.length;
+
+  const [dashTab, setDashTab] = useState<DashboardTab>('recent');
+
+  const listDocuments = isDashboardView
+    ? dashTab === 'exports'
+      ? exportDocuments
+      : recentDocuments
+    : documents;
 
   const theme = getTheme(darkMode);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -139,13 +155,45 @@ export default function CommandCentreScreen() {
   const [renameDraft, setRenameDraft] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const selectionMode = selectedIds.length > 0;
-  const themeSpin = useRef(new Animated.Value(0)).current;
+  const triggerThemeTransition = useThemeTransitionStore((s) => s.trigger);
   const fabSpin = useRef(new Animated.Value(0)).current;
 
-  // Clear selection whenever user switches category, folder, or search query
   useEffect(() => {
     setSelectedIds([]);
-  }, [activeCategory, activeCollectionId, searchQuery]);
+  }, [activeCategory, activeCollectionId, searchQuery, dashTab]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (localSearch !== searchQuery) {
+        setSearchQuery(localSearch);
+      }
+    }, 120);
+    return () => clearTimeout(t);
+  }, [localSearch, searchQuery, setSearchQuery]);
+
+  useEffect(() => {
+    Animated.spring(fabSpin, {
+      toValue: createOpen ? 1 : 0,
+      speed: 28,
+      bounciness: 5,
+      useNativeDriver: true,
+    }).start();
+  }, [createOpen, fabSpin]);
+
+  const handleToggleTheme = () => {
+    triggerThemeTransition(!darkMode, toggleDarkMode);
+  };
+
+  const fabIconStyle = {
+    transform: [
+      {
+        rotate: fabSpin.interpolate({
+          inputRange: [0, 1],
+          outputRange: ['0deg', '45deg'],
+        }),
+      },
+    ],
+  };
 
   const toggleSelection = (id: string) => {
     setSelectedIds((prev) =>
@@ -173,58 +221,6 @@ export default function CommandCentreScreen() {
     );
   };
 
-  // Debounce search input (120ms) so typing stays 120Hz smooth with zero lag
-  useEffect(() => {
-    const t = setTimeout(() => {
-      if (localSearch !== searchQuery) {
-        setSearchQuery(localSearch);
-      }
-    }, 120);
-    return () => clearTimeout(t);
-  }, [localSearch, searchQuery, setSearchQuery]);
-
-  useEffect(() => {
-    Animated.spring(fabSpin, {
-      toValue: createOpen ? 1 : 0,
-      speed: 28,
-      bounciness: 5,
-      useNativeDriver: true,
-    }).start();
-  }, [createOpen, fabSpin]);
-
-  const handleToggleTheme = () => {
-    themeSpin.setValue(0);
-    Animated.spring(themeSpin, {
-      toValue: 1,
-      speed: 22,
-      bounciness: 6,
-      useNativeDriver: true,
-    }).start();
-    toggleDarkMode();
-  };
-
-  const themeIconStyle = {
-    transform: [
-      {
-        rotate: themeSpin.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['0deg', '180deg'],
-        }),
-      },
-    ],
-  };
-
-  const fabIconStyle = {
-    transform: [
-      {
-        rotate: fabSpin.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['0deg', '45deg'],
-        }),
-      },
-    ],
-  };
-
   const handleCreateNote = async () => {
     try {
       const { createNewNote } = await import('../../src/services/documentCreator');
@@ -235,20 +231,6 @@ export default function CommandCentreScreen() {
     } catch (err) {
       showDialog('Create Failed', err instanceof Error ? err.message : 'Unable to create note');
     }
-  };
-
-  const handleRenameSubmit = async () => {
-    if (!renameTarget) return;
-    const trimmed = renameDraft.trim();
-    if (!trimmed) return;
-    const ext = renameTarget.extension ? `.${renameTarget.extension}` : '';
-    const finalName =
-      ext && !trimmed.toLowerCase().endsWith(ext.toLowerCase())
-        ? `${trimmed}${ext}`
-        : trimmed;
-    await renameDoc(renameTarget.id, finalName);
-    setRenameTarget(null);
-    setRenameDraft('');
   };
 
   const confirmDelete = (doc: DocumentRecord) => {
@@ -262,25 +244,21 @@ export default function CommandCentreScreen() {
     );
   };
 
-  // Clean uncluttered row for Dashboard Recents (Long-press to multi-select!)
-  const renderRecentRow = (item: DocumentRecord) => {
+  // Inset row rendered inside a unified monochrome category card (zero "box soup")
+  const renderInsetRecentRow = (item: DocumentRecord, isLast: boolean) => {
     const title = cleanTitleWithoutExt(item.displayName);
     const isSelected = selectedIds.includes(item.id);
     return (
-      <SpringPressable
+      <Pressable
         key={item.id}
         onPress={() =>
           selectionMode ? toggleSelection(item.id) : router.push(`/viewer/${item.id}`)
         }
         onLongPress={() => toggleSelection(item.id)}
-        scaleTo={0.975}
-        style={[
-          styles.recentRow,
-          {
-            backgroundColor: theme.surface,
-            borderColor: isSelected ? theme.accent : theme.border,
-            borderWidth: isSelected ? 1.5 : 1,
-          },
+        style={({ pressed }) => [
+          styles.insetRow,
+          !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border },
+          (pressed || isSelected) && { backgroundColor: theme.surfaceAlt },
         ]}
       >
         {selectionMode ? (
@@ -298,31 +276,33 @@ export default function CommandCentreScreen() {
         ) : (
           <View
             style={[
-              styles.recentIconBox,
+              styles.insetIconTile,
               { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
             ]}
           >
-            <FileTypeIcon category={item.category} color={theme.text} size={17} />
+            <FileTypeIcon category={item.category} color={theme.text} size={16} />
           </View>
         )}
+
         <View style={styles.docInfo}>
-          <Text numberOfLines={1} style={[styles.recentRowTitle, { color: theme.text }]}>
+          <Text numberOfLines={1} style={[styles.insetTitle, { color: theme.text }]}>
             {title}
           </Text>
-          <Text numberOfLines={1} style={[styles.docMeta, { color: theme.textMuted }]}>
+          <Text numberOfLines={1} style={[styles.insetMeta, { color: theme.textMuted }]}>
             {item.extension.slice(0, 4).toUpperCase()} · {formatShortDate(item.lastOpenedAt ?? item.modifiedAt)}
           </Text>
         </View>
+
         {!selectionMode && (
           <View style={styles.rowActions}>
             <TouchableOpacity
               onPress={() => void toggleDocFavorite(item.id)}
-              hitSlop={8}
+              hitSlop={10}
               style={styles.iconBtn}
             >
               <AnimatedPopIcon active={item.isFavorite}>
                 <Pin
-                  size={15}
+                  size={14}
                   color={item.isFavorite ? theme.text : theme.textMuted}
                   fill={item.isFavorite ? theme.text : 'transparent'}
                 />
@@ -330,18 +310,18 @@ export default function CommandCentreScreen() {
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => void removeFromRecents(item.id)}
-              hitSlop={8}
+              hitSlop={10}
               style={styles.iconBtn}
             >
-              <X size={16} color={theme.textMuted} />
+              <X size={15} color={theme.textMuted} />
             </TouchableOpacity>
           </View>
         )}
-      </SpringPressable>
+      </Pressable>
     );
   };
 
-  // Full action row for Categories, Exports, Folders, and Search (Long-press to multi-select!)
+  // Full action row for All, Categories, Exports, Folders, and Search (Long-press to multi-select)
   const renderDocRow = ({ item }: { item: DocumentRecord }) => {
     const title = cleanTitleWithoutExt(item.displayName);
     const isSelected = selectedIds.includes(item.id);
@@ -351,7 +331,7 @@ export default function CommandCentreScreen() {
           selectionMode ? toggleSelection(item.id) : router.push(`/viewer/${item.id}`)
         }
         onLongPress={() => toggleSelection(item.id)}
-        scaleTo={0.975}
+        scaleTo={0.98}
         style={[
           styles.docCard,
           {
@@ -377,17 +357,17 @@ export default function CommandCentreScreen() {
           <View
             style={[
               styles.extBadge,
-              { backgroundColor: theme.surfaceAlt, borderColor: theme.border, borderWidth: 1 },
+              { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
             ]}
           >
-            <FileTypeIcon category={item.category} color={theme.text} size={18} />
+            <FileTypeIcon category={item.category} color={theme.text} size={17} />
           </View>
         )}
         <View style={styles.docInfo}>
           <Text numberOfLines={1} style={[styles.docTitle, { color: theme.text }]}>
             {title}
           </Text>
-          <Text numberOfLines={1} style={[styles.docMeta, { color: theme.textMuted }]}>
+          <Text numberOfLines={1} style={[styles.insetMeta, { color: theme.textMuted }]}>
             {item.extension.slice(0, 4).toUpperCase()} · {formatShortDate(item.lastOpenedAt ?? item.modifiedAt)}
           </Text>
         </View>
@@ -398,24 +378,37 @@ export default function CommandCentreScreen() {
                 setRenameTarget(item);
                 setRenameDraft(cleanTitleWithoutExt(item.displayName));
               }}
+              hitSlop={6}
               style={styles.iconBtn}
             >
-              <Pencil size={15} color={theme.textMuted} />
+              <Pencil size={14} color={theme.textMuted} />
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => void toggleDocFavorite(item.id)} style={styles.iconBtn}>
+            <TouchableOpacity
+              onPress={() => void toggleDocFavorite(item.id)}
+              hitSlop={6}
+              style={styles.iconBtn}
+            >
               <AnimatedPopIcon active={item.isFavorite}>
                 <Star
-                  size={17}
+                  size={16}
                   color={item.isFavorite ? theme.text : theme.textMuted}
                   fill={item.isFavorite ? theme.text : 'transparent'}
                 />
               </AnimatedPopIcon>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => void Sharing.shareAsync(item.uri)} style={styles.iconBtn}>
-              <Share2 size={16} color={theme.textMuted} />
+            <TouchableOpacity
+              onPress={() => void Sharing.shareAsync(item.uri)}
+              hitSlop={6}
+              style={styles.iconBtn}
+            >
+              <Share2 size={15} color={theme.textMuted} />
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => confirmDelete(item)} style={styles.iconBtn}>
-              <Trash2 size={16} color={theme.textMuted} />
+            <TouchableOpacity
+              onPress={() => confirmDelete(item)}
+              hitSlop={6}
+              style={styles.iconBtn}
+            >
+              <Trash2 size={15} color={theme.textMuted} />
             </TouchableOpacity>
           </View>
         )}
@@ -425,7 +418,7 @@ export default function CommandCentreScreen() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]} edges={['top']}>
-      {/* Header or Multi-Select Action Bar */}
+      {/* Editorial Header or Multi-Select Action Bar */}
       {selectionMode ? (
         <View
           style={[
@@ -468,76 +461,73 @@ export default function CommandCentreScreen() {
           </SpringPressable>
         </View>
       ) : (
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <SpringPressable
-            onPress={() => {
-              if (activeCollection) {
-                setActiveCollection(null);
-              } else {
-                setDrawerOpen(true);
-              }
-            }}
-            scaleTo={0.92}
-            style={[
-              styles.menuBtn,
-              { backgroundColor: theme.surface, borderColor: theme.border },
-            ]}
-          >
-            {activeCollection ? (
-              <ArrowLeft size={20} color={theme.text} />
-            ) : (
-              <Menu size={20} color={theme.text} />
-            )}
-          </SpringPressable>
-          <View>
-            <Text numberOfLines={1} style={[styles.brandTitle, { color: theme.text }]}>
-              {activeCollection
-                ? activeCollection.name
-                : activeCategory === 'all'
-                ? 'Folio'
-                : activeCategory === 'edits'
-                ? 'Exports'
-                : CATEGORY_META[activeCategory].label}
-            </Text>
-            {(activeCollection || activeCategory !== 'all') && (
-              <Text style={[styles.brandSub, { color: theme.textMuted }]}>
-                {activeCollection
-                  ? `${listDocuments.length} ${listDocuments.length === 1 ? 'file' : 'files'}`
-                  : activeCategory === 'edits'
-                  ? `${editsCount} ${editsCount === 1 ? 'file' : 'files'}`
-                  : `${categoryCounts[activeCategory] ?? 0} ${
-                      (categoryCounts[activeCategory] ?? 0) === 1 ? 'file' : 'files'
-                    }`}
-              </Text>
-            )}
-          </View>
-        </View>
-        <View style={styles.headerActions}>
-          <SpringPressable
-            scaleTo={0.93}
-            style={[
-              styles.actionPill,
-              { backgroundColor: theme.surface, borderColor: theme.border, borderWidth: 1 },
-            ]}
-            onPress={handleToggleTheme}
-          >
-            <Animated.View style={themeIconStyle}>
-              {darkMode ? (
-                <Sun size={15} color={theme.text} />
+        <View style={styles.header}>
+          <View style={styles.headerLeft}>
+            <SpringPressable
+              onPress={() => {
+                if (activeCollection) {
+                  setActiveCollection(null);
+                } else {
+                  setDrawerOpen(true);
+                }
+              }}
+              scaleTo={0.92}
+              style={[
+                styles.circleBtn,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
+              {activeCollection ? (
+                <ArrowLeft size={19} color={theme.text} />
               ) : (
-                <Moon size={15} color={theme.text} />
+                <Menu size={19} color={theme.text} />
               )}
-            </Animated.View>
-            <Text style={{ color: theme.text, fontSize: 12, fontWeight: '600' }}>
-              {darkMode ? 'Day' : 'Night'}
-            </Text>
-          </SpringPressable>
+            </SpringPressable>
+            <View style={{ flexShrink: 1 }}>
+              <Text numberOfLines={1} style={[styles.brandTitle, { color: theme.text }]}>
+                {activeCollection
+                  ? activeCollection.name
+                  : activeCategory === 'all'
+                  ? 'Folio'
+                  : activeCategory === 'edits'
+                  ? 'Exports'
+                  : CATEGORY_META[activeCategory].label}
+              </Text>
+              {isDashboardView ? (
+                <TouchableOpacity
+                  onPress={() => router.push('/storage' as any)}
+                  activeOpacity={0.65}
+                  style={styles.pulseRow}
+                >
+                  <Text style={[styles.brandSub, { color: theme.textMuted }]}>
+                    {allDocuments.length} {allDocuments.length === 1 ? 'file' : 'files'} ·{' '}
+                    {formatFileSize(totalLibraryBytes)}
+                  </Text>
+                  <ChevronRight size={11} color={theme.textMuted} />
+                </TouchableOpacity>
+              ) : (
+                <Text style={[styles.brandSub, { color: theme.textMuted }]}>
+                  {activeCollection
+                    ? `${listDocuments.length} ${listDocuments.length === 1 ? 'file' : 'files'}`
+                    : activeCategory === 'edits'
+                    ? `${editsCount} ${editsCount === 1 ? 'file' : 'files'}`
+                    : `${categoryCounts[activeCategory] ?? 0} ${
+                        (categoryCounts[activeCategory] ?? 0) === 1 ? 'file' : 'files'
+                      }`}
+                </Text>
+              )}
+            </View>
+          </View>
+
+          <EclipseToggle
+            darkMode={darkMode}
+            theme={theme}
+            onPress={handleToggleTheme}
+          />
         </View>
-      </View>
       )}
 
-      {/* Instant FTS5 Search Bar */}
+      {/* Minimalist Pill Search Bar */}
       <View style={styles.searchRow}>
         <View
           style={[
@@ -549,12 +539,13 @@ export default function CommandCentreScreen() {
           <TextInput
             value={localSearch}
             onChangeText={setLocalSearch}
-            placeholder="Search files…"
+            placeholder="Search files, PDFs, notes…"
             placeholderTextColor={theme.textMuted}
             style={[styles.searchInput, { color: theme.text }]}
           />
           {Boolean(localSearch) && (
             <TouchableOpacity
+              hitSlop={8}
               onPress={() => {
                 setLocalSearch('');
                 setSearchQuery('');
@@ -566,7 +557,7 @@ export default function CommandCentreScreen() {
         </View>
       </View>
 
-      {/* Pinned Cards (Dashboard only) */}
+      {/* Sculpted Bento Pinned Strip (Dashboard only) */}
       {isDashboardView && (
         <View style={styles.pinnedSection}>
           <View style={styles.sectionHeaderRow}>
@@ -586,9 +577,9 @@ export default function CommandCentreScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}
             >
-              <Pin size={14} color={theme.textMuted} />
+              <Pin size={13} color={theme.textMuted} />
               <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                Pin important files for instant access here
+                Pin files for instant one-tap access
               </Text>
             </View>
           ) : (
@@ -598,29 +589,23 @@ export default function CommandCentreScreen() {
               contentContainerStyle={styles.pinnedScroll}
             >
               {pinnedDocuments.map((doc, idx) => (
-                <FadeSlideIn
-                  key={doc.id}
-                  index={idx}
-                  offsetX={14}
-                  offsetY={0}
-                >
+                <FadeSlideIn key={doc.id} index={idx} offsetX={12} offsetY={0}>
                   <SpringPressable
                     scaleTo={0.95}
                     onPress={() => router.push(`/viewer/${doc.id}`)}
                     style={[
-                      styles.pinnedCard,
+                      styles.bentoPinCard,
                       { backgroundColor: theme.surface, borderColor: theme.border },
                     ]}
                   >
-                    <View style={styles.pinnedCardTop}>
-                      <View style={styles.pinnedTitleRow}>
-                        <FileTypeIcon category={doc.category} color={theme.text} size={15} />
-                        <Text
-                          numberOfLines={2}
-                          style={[styles.pinnedTitle, { color: theme.text }]}
-                        >
-                          {cleanTitleWithoutExt(doc.displayName)}
-                        </Text>
+                    <View style={styles.bentoPinTop}>
+                      <View
+                        style={[
+                          styles.bentoIconTile,
+                          { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                        ]}
+                      >
+                        <FileTypeIcon category={doc.category} color={theme.text} size={14} />
                       </View>
                       <TouchableOpacity
                         onPress={() => void toggleDocFavorite(doc.id)}
@@ -631,11 +616,18 @@ export default function CommandCentreScreen() {
                       </TouchableOpacity>
                     </View>
 
-                    <View style={styles.pinnedCardBottom}>
-                      <Text style={[styles.pinnedDateText, { color: theme.textMuted }]}>
+                    <Text
+                      numberOfLines={2}
+                      style={[styles.bentoPinTitle, { color: theme.text }]}
+                    >
+                      {cleanTitleWithoutExt(doc.displayName)}
+                    </Text>
+
+                    <View style={styles.bentoPinFooter}>
+                      <Text style={[styles.bentoPinMeta, { color: theme.textMuted }]}>
                         {formatShortDate(doc.lastOpenedAt ?? doc.modifiedAt)}
                       </Text>
-                      <Text style={[styles.pinnedExtText, { color: theme.textMuted }]}>
+                      <Text style={[styles.bentoPinExt, { color: theme.textMuted }]}>
                         {doc.extension.slice(0, 4).toUpperCase()}
                       </Text>
                     </View>
@@ -647,65 +639,48 @@ export default function CommandCentreScreen() {
         </View>
       )}
 
-      {/* Folders Strip (Extracted ZIP folders & Collections on Dashboard) */}
-      {isDashboardView && collections.length > 0 && (
-        <View style={styles.foldersSection}>
-          <View style={styles.sectionHeaderRow}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-              FOLDERS
-            </Text>
-            <Text style={[styles.sectionCount, { color: theme.textMuted }]}>
-              {collections.length}
-            </Text>
-          </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.foldersScroll}
+      {/* Monochrome Segmented Switcher (Dashboard only) */}
+      {isDashboardView && (
+        <View style={styles.segmentWrap}>
+          <View
+            style={[
+              styles.segmentTrack,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
           >
-            {collections.map((col) => {
-              const count = (collectionDocsMap[col.id] ?? []).length;
+            {(
+              [
+                { id: 'recent', label: 'Recent' },
+                { id: 'folders', label: `Folders${collections.length ? ` (${collections.length})` : ''}` },
+                { id: 'exports', label: `Exports${editsCount ? ` (${editsCount})` : ''}` },
+              ] as const
+            ).map((tab) => {
+              const active = dashTab === tab.id;
               return (
                 <SpringPressable
-                  key={col.id}
-                  scaleTo={0.95}
-                  onPress={() => setActiveCollection(col.id)}
+                  key={tab.id}
+                  scaleTo={0.96}
+                  onPress={() => setDashTab(tab.id)}
                   style={[
-                    styles.folderPill,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
+                    styles.segmentBtn,
+                    active && { backgroundColor: theme.accent },
                   ]}
                 >
-                  <Folder size={15} color={theme.text} />
                   <Text
                     numberOfLines={1}
-                    style={[styles.folderPillTitle, { color: theme.text }]}
+                    style={[
+                      styles.segmentLabel,
+                      { color: active ? theme.accentText : theme.textMuted },
+                    ]}
                   >
-                    {col.name}
-                  </Text>
-                  <Text style={[styles.folderPillCount, { color: theme.textMuted }]}>
-                    {count}
+                    {tab.label}
                   </Text>
                 </SpringPressable>
               );
             })}
-          </ScrollView>
-        </View>
-      )}
-
-      {/* Main Section Header */}
-      {isDashboardView ? (
-        <View style={styles.recentsHeader}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-              RECENT · {recentsWindowDays}D
-            </Text>
-            {recentDocuments.length > 0 && (
-              <Text style={[styles.sectionCount, { color: theme.textMuted }]}>
-                {recentDocuments.length}
-              </Text>
-            )}
           </View>
-          {recentDocuments.length > 0 && (
+
+          {dashTab === 'recent' && recentDocuments.length > 0 && (
             <TouchableOpacity
               hitSlop={8}
               onPress={() =>
@@ -714,21 +689,42 @@ export default function CommandCentreScreen() {
                   'Remove all items from Recent? Your files stay safely in your library.',
                   [
                     { text: 'Cancel', style: 'cancel' },
-                    {
-                      text: 'Clear All',
-                      onPress: () => void clearAllRecents(),
-                    },
+                    { text: 'Clear All', onPress: () => void clearAllRecents() },
                   ]
                 )
               }
+              style={styles.clearInlineBtn}
             >
               <Text style={[styles.clearActionText, { color: theme.textMuted }]}>
-                Clear All
+                Clear
+              </Text>
+            </TouchableOpacity>
+          )}
+          {dashTab === 'exports' && editsCount > 0 && (
+            <TouchableOpacity
+              hitSlop={8}
+              onPress={() =>
+                showDialog(
+                  'Clear Exports',
+                  'Clear all items from the Exports list? Your files stay safely in Categories and on your device.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Clear List', onPress: () => void clearExportsView() },
+                  ]
+                )
+              }
+              style={styles.clearInlineBtn}
+            >
+              <Text style={[styles.clearActionText, { color: theme.textMuted }]}>
+                Clear
               </Text>
             </TouchableOpacity>
           )}
         </View>
-      ) : activeCategory === 'edits' && !searchQuery.trim() && editsCount > 0 ? (
+      )}
+
+      {/* Non-Dashboard Section Headers (Exports / Search) */}
+      {!isDashboardView && activeCategory === 'edits' && !searchQuery.trim() && editsCount > 0 ? (
         <View style={styles.recentsHeader}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
             EXPORTS
@@ -741,10 +737,7 @@ export default function CommandCentreScreen() {
                 'Clear all items from the Exports view? Your files remain intact on your device and in Categories.',
                 [
                   { text: 'Cancel', style: 'cancel' },
-                  {
-                    text: 'Clear List',
-                    onPress: () => void clearExportsView(),
-                  },
+                  { text: 'Clear List', onPress: () => void clearExportsView() },
                 ]
               )
             }
@@ -754,7 +747,7 @@ export default function CommandCentreScreen() {
             </Text>
           </TouchableOpacity>
         </View>
-      ) : Boolean(searchQuery.trim()) ? (
+      ) : !isDashboardView && Boolean(searchQuery.trim()) ? (
         <View style={styles.recentsHeader}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
             SEARCH RESULTS
@@ -765,39 +758,115 @@ export default function CommandCentreScreen() {
         </View>
       ) : null}
 
-      {/* Document List */}
+      {/* Main Content Area */}
       <View style={{ flex: 1, paddingHorizontal: 16 }}>
-        {listDocuments.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Text style={[styles.emptyTitle, { color: theme.text }]}>
-              {isDashboardView
-                ? 'Nothing opened recently'
-                : 'No files here yet'}
-            </Text>
-            <Text style={[styles.emptySub, { color: theme.textMuted }]}>
-              {isDashboardView
-                ? `Files opened in the last ${recentsWindowDays} days appear here. Use the menu to browse all categories.`
-                : 'Tap + to import files or create a note.'}
-            </Text>
-            {isDashboardView && (
-              <TouchableOpacity
+        {isDashboardView && dashTab === 'folders' ? (
+          collections.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Folder size={22} color={theme.textMuted} />
+              <Text style={[styles.emptyTitle, { color: theme.text }]}>
+                No folders yet
+              </Text>
+              <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+                Create collections in the side menu or extract a ZIP file to see folders here.
+              </Text>
+              <SpringPressable
+                scaleTo={0.95}
                 onPress={() => setDrawerOpen(true)}
                 style={[
                   styles.browseBtn,
                   { backgroundColor: theme.surface, borderColor: theme.border },
                 ]}
               >
-                <Menu size={15} color={theme.text} />
+                <Menu size={14} color={theme.text} />
                 <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>
-                  Browse Files
+                  Open Menu
                 </Text>
-              </TouchableOpacity>
+              </SpringPressable>
+            </View>
+          ) : (
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.folderGridScroll}
+            >
+              <View style={styles.folderGrid}>
+                {collections.map((col, idx) => {
+                  const count = (collectionDocsMap[col.id] ?? []).length;
+                  return (
+                    <FadeSlideIn
+                      key={col.id}
+                      index={idx}
+                      offsetY={10}
+                      style={styles.folderGridItem}
+                    >
+                      <SpringPressable
+                        scaleTo={0.96}
+                        onPress={() => setActiveCollection(col.id)}
+                        style={[
+                          styles.bentoFolderCard,
+                          { backgroundColor: theme.surface, borderColor: theme.border },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.bentoIconTile,
+                            { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                          ]}
+                        >
+                          <Folder size={16} color={theme.text} />
+                        </View>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.bentoFolderTitle, { color: theme.text }]}
+                        >
+                          {col.name}
+                        </Text>
+                        <Text style={[styles.bentoPinMeta, { color: theme.textMuted }]}>
+                          {count} {count === 1 ? 'file' : 'files'}
+                        </Text>
+                      </SpringPressable>
+                    </FadeSlideIn>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          )
+        ) : listDocuments.length === 0 ? (
+          <View style={styles.emptyState}>
+            <Text style={[styles.emptyTitle, { color: theme.text }]}>
+              {isDashboardView && dashTab === 'recent'
+                ? 'Nothing opened recently'
+                : isDashboardView && dashTab === 'exports'
+                ? 'No exports yet'
+                : 'No files here yet'}
+            </Text>
+            <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+              {isDashboardView && dashTab === 'recent'
+                ? 'Files you open will appear here.'
+                : isDashboardView && dashTab === 'exports'
+                ? 'Merged, compressed, or converted files from Tools appear here.'
+                : 'Tap Quick Tools below to import files or create a note.'}
+            </Text>
+            {isDashboardView && (
+              <SpringPressable
+                scaleTo={0.95}
+                onPress={() => setDrawerOpen(true)}
+                style={[
+                  styles.browseBtn,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <Menu size={14} color={theme.text} />
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>
+                  Browse Categories
+                </Text>
+              </SpringPressable>
             )}
           </View>
-        ) : isDashboardView ? (
+        ) : isDashboardView && dashTab === 'recent' ? (
           <ScrollView
             showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingBottom: 96, paddingTop: 2 }}
+            contentContainerStyle={{ paddingBottom: 100, paddingTop: 2 }}
           >
             {groupedRecents.map((group) => (
               <View key={group.category} style={styles.recentGroup}>
@@ -805,9 +874,21 @@ export default function CommandCentreScreen() {
                   <Text style={[styles.recentGroupTitle, { color: theme.textMuted }]}>
                     {group.label.toUpperCase()}
                   </Text>
-                  <View style={[styles.groupHairline, { backgroundColor: theme.border }]} />
+                  <Text style={[styles.recentGroupCount, { color: theme.textMuted }]}>
+                    {group.items.length}
+                  </Text>
                 </View>
-                {group.items.map((item) => renderRecentRow(item))}
+                {/* Unified Inset Monochrome Card */}
+                <View
+                  style={[
+                    styles.insetCard,
+                    { backgroundColor: theme.surface, borderColor: theme.border },
+                  ]}
+                >
+                  {group.items.map((item, idx) =>
+                    renderInsetRecentRow(item, idx === group.items.length - 1)
+                  )}
+                </View>
               </View>
             ))}
           </ScrollView>
@@ -816,20 +897,26 @@ export default function CommandCentreScreen() {
             data={listDocuments}
             keyExtractor={(item) => item.id}
             renderItem={renderDocRow}
-            contentContainerStyle={{ paddingBottom: 90, paddingTop: 4 }}
+            contentContainerStyle={{ paddingBottom: 100, paddingTop: 4 }}
           />
         )}
       </View>
 
-      {/* Quick Pinned Tools FAB */}
+      {/* Refined Floating Quick Tools Capsule */}
       <SpringPressable
-        scaleTo={0.9}
-        style={[styles.fab, { backgroundColor: theme.accent }]}
+        scaleTo={0.92}
+        style={[
+          styles.fabCapsule,
+          { backgroundColor: theme.accent, borderColor: theme.border },
+        ]}
         onPress={() => setCreateOpen(true)}
       >
         <Animated.View style={fabIconStyle}>
-          <Zap size={22} color={theme.accentText} />
+          <Zap size={17} color={theme.accentText} fill={theme.accentText} />
         </Animated.View>
+        <Text style={[styles.fabCapsuleText, { color: theme.accentText }]}>
+          Quick Tools
+        </Text>
       </SpringPressable>
 
       {/* Quick Pinned Tools Sheet */}
@@ -976,6 +1063,7 @@ export default function CommandCentreScreen() {
           setRenameDraft('');
         }}
       />
+
       {/* Collapsible Side Category & Collections Navbar */}
       <CategoryDrawer
         visible={drawerOpen}
@@ -987,7 +1075,10 @@ export default function CommandCentreScreen() {
         allDocuments={allDocuments}
         theme={theme}
         onSelectCategory={setCategory}
+        onSelectCollection={setActiveCollection}
         onOpenStorage={() => router.push('/storage' as any)}
+        onImportFiles={() => void importFiles()}
+        onCreateNote={() => void handleCreateNote()}
         onOpenDocument={(docId) => router.push(`/viewer/${docId}`)}
         onCreateCollection={(name) => addCollection(name)}
         onDeleteCollection={removeCollection}
@@ -1011,85 +1102,62 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingTop: 10,
+    paddingBottom: 12,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
+    flex: 1,
+    marginRight: 10,
   },
-  menuBtn: {
+  circleBtn: {
     width: 38,
     height: 38,
-    borderRadius: 10,
+    borderRadius: 19,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  brandTitle: { fontSize: 20, fontWeight: '800' },
-  brandSub: { fontSize: 11, marginTop: 2 },
-  headerActions: { flexDirection: 'row', gap: 8 },
-  actionPill: {
+  brandTitle: {
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: -0.8,
+    lineHeight: 28,
+  },
+  pulseRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 10,
+    gap: 2,
+    marginTop: 1,
+  },
+  brandSub: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    letterSpacing: 0.1,
   },
   searchRow: {
-    flexDirection: 'row',
     paddingHorizontal: 16,
-    gap: 8,
-    marginBottom: 10,
+    marginBottom: 14,
   },
   searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 9,
+  },
+  searchInput: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    height: 42,
-    borderRadius: 12,
-    borderWidth: 1,
-    gap: 8,
+    fontSize: 14,
+    fontWeight: '500',
   },
-  searchInput: { flex: 1, fontSize: 14 },
-  favFilterBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  categoryScroll: { paddingHorizontal: 16, gap: 8, alignItems: 'center' },
-  catChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  pinnedSection: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12 },
-  foldersSection: { paddingHorizontal: 16, paddingBottom: 12 },
-  foldersScroll: { gap: 8 },
-  folderPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 11,
-    borderWidth: 1,
-    maxWidth: 190,
-  },
-  folderPillTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    flexShrink: 1,
-  },
-  folderPillCount: {
-    fontSize: 11,
-    fontWeight: '700',
+  pinnedSection: {
+    paddingHorizontal: 16,
+    marginBottom: 14,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -1097,151 +1165,254 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 8,
   },
+  sectionLabel: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  sectionCount: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  emptyPinBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  pinnedScroll: {
+    gap: 10,
+    paddingRight: 4,
+  },
+  bentoPinCard: {
+    width: 158,
+    height: 112,
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 13,
+    justifyContent: 'space-between',
+  },
+  bentoPinTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  bentoIconTile: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinTopBtn: {
+    padding: 2,
+  },
+  bentoPinTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    lineHeight: 17.5,
+    letterSpacing: -0.2,
+  },
+  bentoPinFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  bentoPinMeta: {
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  bentoPinExt: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  segmentWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    marginBottom: 12,
+    gap: 10,
+  },
+  segmentTrack: {
+    flex: 1,
+    flexDirection: 'row',
+    borderRadius: 13,
+    borderWidth: 1,
+    padding: 3,
+    gap: 2,
+  },
+  segmentBtn: {
+    flex: 1,
+    height: 33,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  segmentLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  clearInlineBtn: {
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+  },
+  clearActionText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
   recentsHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    marginBottom: 6,
+    marginBottom: 8,
   },
-  sectionLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 1 },
-  sectionCount: { fontSize: 11, fontWeight: '700' },
-  clearActionText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.2 },
-  recentGroup: { marginBottom: 16 },
+  recentGroup: {
+    marginBottom: 16,
+  },
   recentGroupHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginBottom: 8,
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+    marginBottom: 6,
   },
-  recentGroupTitle: { fontSize: 10, fontWeight: '800', letterSpacing: 1 },
-  groupHairline: { flex: 1, height: 1, opacity: 0.6 },
-  recentRow: {
+  recentGroupTitle: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+  },
+  recentGroupCount: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  insetCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  insetRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    borderRadius: 12,
-    borderWidth: 1,
-    marginBottom: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
     gap: 11,
   },
-  recentIconBox: {
-    width: 38,
-    height: 38,
+  insetIconTile: {
+    width: 34,
+    height: 34,
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  recentRowTitle: { fontSize: 14, fontWeight: '700', letterSpacing: -0.1 },
-  pinnedScroll: { gap: 10, paddingRight: 6 },
-  pinnedCard: {
-    width: 176,
-    height: 92,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    justifyContent: 'space-between',
+  insetTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    letterSpacing: -0.15,
   },
-  pinnedCardTop: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  pinnedTitleRow: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 7,
-  },
-  pinnedTitle: { flex: 1, fontSize: 13, fontWeight: '700', lineHeight: 18 },
-  pinTopBtn: { paddingTop: 2 },
-  pinnedCardBottom: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  pinnedDateText: { fontSize: 10, fontWeight: '500' },
-  pinnedExtText: { fontSize: 10, fontWeight: '700', letterSpacing: 0.6 },
-  emptyPinBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  browseBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    marginTop: 16,
+  insetMeta: {
+    fontSize: 11,
+    fontWeight: '500',
+    marginTop: 2,
   },
   docCard: {
     flexDirection: 'row',
     alignItems: 'center',
     padding: 12,
     borderRadius: 14,
-    borderWidth: 1,
     marginBottom: 8,
-    gap: 12,
+    gap: 11,
   },
   extBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  extText: { fontSize: 11, fontWeight: '800' },
   docInfo: { flex: 1 },
-  docTitle: { fontSize: 14, fontWeight: '700' },
-  docMeta: { fontSize: 11, marginTop: 3 },
-  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  docTitle: { fontSize: 14, fontWeight: '700', letterSpacing: -0.15 },
+  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   iconBtn: { padding: 6 },
+  folderGridScroll: {
+    paddingBottom: 100,
+    paddingTop: 2,
+  },
+  folderGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  folderGridItem: {
+    width: '48.3%',
+  },
+  bentoFolderCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    gap: 8,
+  },
+  bentoFolderTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    marginTop: 2,
+  },
   emptyState: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 28,
+    paddingBottom: 60,
+    gap: 6,
   },
-  emptyTitle: { fontSize: 17, fontWeight: '700', textAlign: 'center' },
-  emptySub: { fontSize: 13, textAlign: 'center', marginTop: 8, lineHeight: 20 },
-  fab: {
-    position: 'absolute',
-    right: 20,
-    bottom: 20,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+  emptyTitle: { fontSize: 16, fontWeight: '800', letterSpacing: -0.2 },
+  emptySub: { fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
+  browseBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 7,
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 8,
+  },
+  fabCapsule: {
+    position: 'absolute',
+    right: 18,
+    bottom: 20,
+    height: 46,
+    paddingHorizontal: 16,
+    borderRadius: 23,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
     elevation: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+  },
+  fabCapsuleText: {
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: -0.1,
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.62)',
     justifyContent: 'flex-end',
-  },
-  renameModalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.68)',
-    justifyContent: 'flex-start',
-    paddingTop: 110,
-    paddingHorizontal: 22,
-  },
-  centerModalCard: {
-    borderRadius: 18,
-    borderWidth: 1,
-    padding: 20,
-    gap: 14,
   },
   modalCard: {
     borderTopLeftRadius: 22,
@@ -1256,36 +1427,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   modalTitle: { fontSize: 18, fontWeight: '800' },
-  modalInput: {
-    height: 44,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    fontSize: 14,
-  },
-  kindGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  kindChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  createSubmit: {
-    height: 46,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 4,
-  },
-  importAltBtn: {
-    height: 44,
-    borderRadius: 12,
-    borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
   quickToolRow: {
     flexDirection: 'row',
     alignItems: 'center',

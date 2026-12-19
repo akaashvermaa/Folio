@@ -99,7 +99,7 @@ export default function RootLayout() {
           <Stack.Screen name="pdf-organizer/[id]" options={{ animation: 'fade_from_bottom' }} />
           <Stack.Screen name="storage" options={{ animation: 'ios_from_right' }} />
         </Stack>
-        <ThemeTransitionOverlay darkMode={darkMode} />
+        <ThemeTransitionOverlay />
         <AppDialog />
         {showWelcome && (
           <WelcomeSplash theme={theme} onFinish={() => setShowWelcome(false)} />

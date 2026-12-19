@@ -472,6 +472,30 @@ export default function ToolsScreen() {
       return;
     }
 
+    // Pre-flight mobile memory guardrails to prevent Android OOM kills on massive files
+    const MAX_SINGLE_BYTES = 35 * 1024 * 1024;
+    const MAX_TOTAL_BYTES = 60 * 1024 * 1024;
+    const oversized = picked.find((d) => d.sizeBytes > MAX_SINGLE_BYTES);
+    if (oversized) {
+      showDialog(
+        'File Too Large',
+        `"${cleanTitleWithoutExt(oversized.displayName)}" is ${formatFileSize(
+          oversized.sizeBytes
+        )}. Mobile offline processing is capped at 35 MB per file to keep your phone responsive.`
+      );
+      return;
+    }
+    const totalPickedBytes = picked.reduce((s, d) => s + Math.max(0, d.sizeBytes), 0);
+    if (totalPickedBytes > MAX_TOTAL_BYTES) {
+      showDialog(
+        'Selection Too Large',
+        `Selected files total ${formatFileSize(
+          totalPickedBytes
+        )}. Please keep batch operations under 60 MB at once.`
+      );
+      return;
+    }
+
     setRunning(true);
     try {
       const { readFileAsUint8Array } = await import('../../src/services/documentCreator');
@@ -482,13 +506,13 @@ export default function ToolsScreen() {
       let resultDetail = '';
 
       if (activeTool.id === 'pdf_merge') {
-        const { inspectPdfBytes, mergePdfBytes } = await import('../../src/engines/pdfEngine');
-        const list = await Promise.all(picked.map((d) => readFileAsUint8Array(d.uri)));
-        const merged = await mergePdfBytes(list);
-        const mergedMeta = await inspectPdfBytes(merged);
+        const { mergePdfSequential } = await import('../../src/engines/pdfEngine');
+        const { bytes: merged, pageCount } = await mergePdfSequential(
+          picked.map((d) => () => readFileAsUint8Array(d.uri))
+        );
         created = await saveResultFile(`${baseTitle}_merged.pdf`, merged);
         resultTitle = 'Merged PDF Ready';
-        resultDetail = `Combined ${picked.length} PDFs (${mergedMeta.pageCount} total pages).`;
+        resultDetail = `Combined ${picked.length} PDFs (${pageCount} total pages).`;
       } else if (activeTool.id === 'pdf_compress') {
         const { compressPdfBytes } = await import('../../src/engines/pdfEngine');
         const bytes = await readFileAsUint8Array(picked[0].uri);
@@ -510,12 +534,18 @@ export default function ToolsScreen() {
         resultTitle = 'PDF Marked';
       } else if (activeTool.id === 'images_to_pdf') {
         const { imagesToPdfBytes } = await import('../../src/engines/pdfEngine');
-        const imgs = await Promise.all(
-          picked.map(async (d) => ({
-            bytes: await readFileAsUint8Array(d.uri),
-            type: (d.extension === 'png' ? 'png' : 'jpg') as 'png' | 'jpg',
-          }))
-        );
+        const ImageManipulator = await import('expo-image-manipulator');
+        // Resize & normalize photos sequentially so 12MP camera shots don't OOM or create 80MB PDFs
+        const imgs: { bytes: Uint8Array; type: 'png' | 'jpg' }[] = [];
+        for (const d of picked) {
+          const normalized = await ImageManipulator.manipulateAsync(
+            d.uri,
+            [{ resize: { width: 1600 } }],
+            { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
+          );
+          const bytes = await readFileAsUint8Array(normalized.uri);
+          imgs.push({ bytes, type: 'jpg' });
+        }
         const out = await imagesToPdfBytes(imgs);
         created = await saveResultFile(`${baseTitle}.pdf`, out);
         resultTitle = 'PDF Created';
@@ -547,24 +577,18 @@ export default function ToolsScreen() {
         );
         resultTitle = 'Image Converted';
       } else if (activeTool.id === 'zip_create') {
-        const { createZipFromFiles } = await import('../../src/engines/archiveEngine');
-        const files = await Promise.all(
-          picked.map(async (d) => ({
+        const { createZipSequential } = await import('../../src/engines/archiveEngine');
+        const zipBytes = await createZipSequential(
+          picked.map((d) => ({
             name: cleanDisplayName(d.displayName),
-            bytes: await readFileAsUint8Array(d.uri),
+            loadBytes: () => readFileAsUint8Array(d.uri),
           }))
         );
-        const zipBytes = await createZipFromFiles(files);
         created = await saveResultFile(`${baseTitle}.zip`, zipBytes);
         resultTitle = 'ZIP Archive Created';
       } else if (activeTool.id === 'zip_extract') {
-        const { extractZipEntryBytes, inspectZipBytes } = await import(
-          '../../src/engines/archiveEngine'
-        );
+        const { extractZipStreaming } = await import('../../src/engines/archiveEngine');
         const zipBytes = await readFileAsUint8Array(picked[0].uri);
-        const info = await inspectZipBytes(zipBytes);
-        if (info.error) throw new Error(info.error);
-        const fileEntries = info.entries.filter((e) => !e.isDirectory);
 
         // Create a dedicated folder (Collection + disk subfolder) named after the ZIP
         const rawFolderBase = cleanTitleWithoutExt(picked[0].displayName) || 'Extracted';
@@ -577,24 +601,26 @@ export default function ToolsScreen() {
         }
         const folder = await addCollection(folderName);
 
-        let count = 0;
-        for (const entry of fileEntries) {
-          const entryBytes = await extractZipEntryBytes(zipBytes, entry.path);
-          if (!entryBytes) continue;
-          const extractedDoc = await saveResultFile(entry.name, entryBytes, {
+        const streamRes = await extractZipStreaming(zipBytes, async (entry) => {
+          const extractedDoc = await saveResultFile(entry.name, entry.bytes, {
             addToRecents: false,
             subfolder: folderName,
             sourceFolder: folderName,
             skipRefresh: true,
           });
           await assignDocToCollection(extractedDoc.id, folder.id);
-          count += 1;
-        }
+        });
         await refreshDocuments();
         setActiveTool(null);
         showDialog(
           'Extracted to Folder',
-          `Extracted ${count} ${count === 1 ? 'file' : 'files'} into folder "${folderName}".\nYour Dashboard Recents stayed clean.`,
+          `Extracted ${streamRes.extractedCount} ${
+            streamRes.extractedCount === 1 ? 'file' : 'files'
+          } into folder "${folderName}".${
+            streamRes.skippedCount > 0
+              ? `\n(${streamRes.skippedCount} oversized/extra entries skipped for memory safety.)`
+              : ''
+          }`,
           [
             { text: 'Done', style: 'cancel' },
             {

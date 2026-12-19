@@ -79,8 +79,8 @@ function AnimatedTabBar({ state, navigation }: any) {
           >
             <View
               style={[
-                styles.indicatorLine,
-                { backgroundColor: theme.accent },
+                styles.indicatorPill,
+                { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
               ]}
             />
           </Animated.View>
@@ -211,26 +211,27 @@ const styles = StyleSheet.create({
   },
   barInner: {
     flexDirection: 'row',
-    height: 58,
+    height: 60,
     position: 'relative',
   },
   indicatorTrack: {
     position: 'absolute',
-    top: 0,
+    top: 7,
+    bottom: 7,
     left: 0,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  indicatorLine: {
-    width: 36,
-    height: 2.5,
-    borderBottomLeftRadius: 2,
-    borderBottomRightRadius: 2,
+  indicatorPill: {
+    width: 78,
+    height: '100%',
+    borderRadius: 14,
+    borderWidth: 1,
   },
   tabBtn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingTop: 6,
   },
   tabContent: {
     alignItems: 'center',
