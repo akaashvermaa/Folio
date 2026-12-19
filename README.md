@@ -83,10 +83,10 @@
 │   ├── +native-intent.tsx          # Android OS "Open With" deep-link bridge
 │   ├── storage.tsx                 # Storage by Category & Duplicate/Similar Files screen
 │   ├── (tabs)/
-│   │   ├── _layout.tsx             # Custom 120Hz gliding-indicator monochrome tab bar
-│   │   ├── index.tsx               # Dashboard (Pinned, Folders, Recents, Search, Multi-Select, Quick Tools FAB)
-│   │   ├── tools.tsx               # Categorized offline tools + Pin toggle + keyboard-safe picker
-│   │   └── settings.tsx            # Storage, Device Scan, Preferences, Workspace Clean, Google Drive Sync, OTA Updates
+│   │   ├── _layout.tsx             # Custom 120Hz gliding-pill monochrome tab bar
+│   │   ├── index.tsx               # Editorial Dashboard (Bento Pinned, Recent/Folders/Exports, Search, Multi-Select, Quick Tools)
+│   │   ├── tools.tsx               # Categorized offline tools + Pin toggle + keyboard-safe picker + RAM guardrails
+│   │   └── settings.tsx            # Minimal Settings (Storage, Device Scan, Cloud Sync v1.1, OTA Updates)
 │   ├── viewer/[id].tsx             # Universal lazy-loaded document viewer + inline Rename
 │   └── pdf-organizer/[id].tsx      # Visual Adobe-Scan-style PDF page reorder/extract screen
 ├── modules/
@@ -94,19 +94,37 @@
 ├── plugins/
 │   └── withFileHandlers.js         # Expo config plugin for Android FileProvider, MANAGE_EXTERNAL_STORAGE & MIME intents
 ├── src/
-│   ├── cloud/                      # Google Auth, Google Drive v3 sync, SAF local folder sync, syncManifest
-│   ├── components/                 # Motion primitives, CategoryDrawer, AppDialog, RenameModal, WelcomeSplash, ThemeTransitionOverlay
+│   ├── cloud/                      # Google Drive v3 sync, SAF folder sync, portable .folio-manifest.json (v1.1 ready)
+│   ├── components/                 # Motion primitives, EclipseToggle, CategoryDrawer, AppDialog, RenameModal, WelcomeSplash, ThemeTransitionOverlay
 │   ├── constants/                  # Shared tools catalog & default pinned tools
 │   ├── db/                         # SQLite WAL + FTS5 schema & repository
-│   ├── engines/                    # Offline PDF, DOCX, PPTX, Spreadsheet, and Archive engines
+│   ├── engines/                    # Offline PDF (sequential merge, WinAnsi safety), DOCX, PPTX, Spreadsheet, Archive (single-pass ZIP)
 │   ├── services/                   # Categorizer, Scanner, Intent handler, Magic bytes, Duplicate finder, Creator, Exporter
-│   ├── store/                      # Zustand stores (documents + custom dialog)
+│   ├── store/                      # Zustand stores (documents, custom dialog, zero-flicker theme transition)
 │   ├── theme/                      # Pure monochrome Day/Night palette
 │   ├── viewers/                    # PDF, DOCX, PPTX, Spreadsheet, Text/Note, Image, Archive viewers
-│   └── __tests__/                  # Jest unit test suites (28 tests across 7 suites)
+│   └── __tests__/                  # Jest unit test suites (32 tests across 8 suites)
 ├── app.config.ts                   # Expo SDK 58 config (com.phoneutility.folio, EAS Updates channel: preview)
 └── eas.json                        # EAS build profiles (development, preview APK, production AAB)
 ```
+
+---
+
+## Future Roadmap
+
+### v1.1 — 1-Tap Google Drive Sync
+- **Gmail Sign-In & Auto-Organized Backup**: Sign in with Google to automatically sync your `Folio/` category tree (`PDF/`, `Docs/`, `Sheets/`, `Slides/`, `Notes/`, `Images/`, `Archives/`) and `.folio-manifest.json` (pins, folders, clean names). *(Core Drive v3 sync engine and manifest logic are already implemented and unit-tested in `src/cloud/`.)*
+- **Instant New-Device Restore**: Point Folio on any new phone at your Drive account to restore your full organized library in one tap.
+
+### v1.2 — Privacy & PDF Signing
+- **Biometric / Fingerprint Vault**: Lock sensitive documents (IDs, bank statements, payslips) behind Android fingerprint/PIN.
+- **PDF Sign & Annotate**: Draw and save a reusable monochrome signature, place it on any PDF page, and export offline.
+
+### v1.3 — Offline Intelligence
+- **On-Device OCR**: Extract and index text from scanned PDFs and photos completely offline so you can search receipts, bills, and notes by printed words.
+
+### v2.0 — Ultra-Light Native Engine Exploration
+- Explore a pure native Kotlin + Jetpack Compose build targeting a sub-15 MB APK and <30 MB idle RAM while preserving Folio's exact monochrome design language.
 
 ---
 
