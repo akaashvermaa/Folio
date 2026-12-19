@@ -59,13 +59,13 @@ function withFileHandlers(config) {
     }
 
     const alreadyRegistered = mainActivity['intent-filter'].some(
-      (filter) => filter.$?.['android:label'] === 'Open in DocCommand'
+      (filter) => filter.$?.['android:label'] === 'Open in Folio'
     );
 
     if (!alreadyRegistered) {
       // ACTION_VIEW by MIME type (content:// and file://)
       mainActivity['intent-filter'].push({
-        $: { 'android:label': 'Open in DocCommand' },
+        $: { 'android:label': 'Open in Folio' },
         action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
         category: [
           { $: { 'android:name': 'android.intent.category.DEFAULT' } },
@@ -82,7 +82,7 @@ function withFileHandlers(config) {
 
       // ACTION_VIEW by file extension fallback (for apps sending generic MIME types)
       mainActivity['intent-filter'].push({
-        $: { 'android:label': 'DocCommand File Handler' },
+        $: { 'android:label': 'Folio File Handler' },
         action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
         category: [
           { $: { 'android:name': 'android.intent.category.DEFAULT' } },
@@ -98,7 +98,7 @@ function withFileHandlers(config) {
 
       // ACTION_SEND (Share Sheet from WhatsApp, Telegram, Gmail, Files)
       mainActivity['intent-filter'].push({
-        $: { 'android:label': 'Save & Open in DocCommand' },
+        $: { 'android:label': 'Save & Open in Folio' },
         action: [{ $: { 'android:name': 'android.intent.action.SEND' } }],
         category: [
           { $: { 'android:name': 'android.intent.category.DEFAULT' } },

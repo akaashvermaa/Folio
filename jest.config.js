@@ -14,6 +14,7 @@ module.exports = {
           esModuleInterop: true,
           module: 'commonjs',
           moduleResolution: 'node',
+          types: ['jest', 'node'],
         },
       },
     ],

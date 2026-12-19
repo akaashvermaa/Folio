@@ -395,3 +395,57 @@ export function formatFileSize(bytes: number): string {
 export function isSupportedDocumentExtension(ext: string): boolean {
   return Boolean(EXTENSION_MAP[ext.toLowerCase()]);
 }
+
+/**
+ * Cleans internal timestamps, UUIDs, and long auto-generated numeric/hex blobs
+ * while preserving meaningful trailing numbers like "resume2.pdf" or "resume3.docx".
+ */
+export function cleanDisplayName(rawName: string): string {
+  const trimmed = (rawName || '').trim();
+  if (!trimmed) return 'Untitled';
+
+  const lastDot = trimmed.lastIndexOf('.');
+  const hasExt = lastDot > 0 && lastDot < trimmed.length - 1;
+  const ext = hasExt ? trimmed.slice(lastDot) : '';
+  let base = hasExt ? trimmed.slice(0, lastDot) : trimmed;
+
+  // 1. Strip leading timestamps / long numeric prefixes (e.g. "1797602195317_", "20261218_193232_")
+  base = base.replace(/^(\d{6,}[_-])+/, '');
+
+  // 2. Strip standard UUIDs anywhere in the name
+  base = base.replace(
+    /[_-]?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+    ''
+  );
+
+  // 3. Strip long auto-generated hex/digit blobs (8+ chars containing at least 4 digits, e.g. "_00000000bd58720ba651")
+  base = base.replace(/[_-\s]*[0-9a-f]{8,}/gi, (match) => {
+    const digitCount = (match.match(/\d/g) || []).length;
+    return digitCount >= 4 ? '' : match;
+  });
+
+  // 4. Strip standalone long digit runs (6+ digits) like "_202612181932" while keeping short numbers (resume2, Q4, 2026)
+  base = base.replace(/[_-\s]*\d{6,}/g, '');
+
+  // Clean dangling separators
+  base = base.replace(/^[_-\s]+|[_-\s]+$/g, '').replace(/\s{2,}/g, ' ');
+
+  if (!base) {
+    return `document${ext}`;
+  }
+
+  return `${base}${ext}`;
+}
+
+/**
+ * Returns the cleaned document title without its file extension (use when the
+ * UI already displays a separate extension badge like PDF / CSV / PNG).
+ */
+export function cleanTitleWithoutExt(rawName: string): string {
+  const cleaned = cleanDisplayName(rawName);
+  const lastDot = cleaned.lastIndexOf('.');
+  if (lastDot > 0 && lastDot < cleaned.length - 1) {
+    return cleaned.slice(0, lastDot);
+  }
+  return cleaned;
+}
