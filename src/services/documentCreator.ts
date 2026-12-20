@@ -62,6 +62,37 @@ export async function readFileAsUint8Array(uri: string): Promise<Uint8Array> {
   }
 }
 
+/**
+ * Writes binary bytes to Folio's Edits/Exports directory and indexes it in SQLite.
+ */
+export async function saveBinaryDocument(
+  rawFileName: string,
+  bytes: Uint8Array,
+  mimeOverride?: string,
+  sourceFolder: 'Edits' | 'Created' = 'Edits'
+): Promise<DocumentRecord> {
+  await ensureAppDirectories();
+  const safeName = rawFileName.replace(/[/\\:*?"<>|]/g, '_');
+  const uri = `${APP_DIRS.created}${Date.now()}_${safeName}`;
+  await FileSystem.writeAsStringAsync(uri, uint8ArrayToBase64(bytes), {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  const meta = categorizeFile(safeName);
+  return upsertDocument({
+    uri,
+    displayName: safeName,
+    extension: meta.extension,
+    category: meta.category,
+    mimeType: mimeOverride || meta.mimeType,
+    sizeBytes: bytes.length,
+    modifiedAt: Date.now(),
+    lastOpenedAt: Date.now(),
+    sourceFolder,
+    contentHash: null,
+    extractedPreview: null,
+  });
+}
+
 export async function writeUint8ArrayToFile(uri: string, bytes: Uint8Array): Promise<void> {
   await FileSystem.writeAsStringAsync(uri, uint8ArrayToBase64(bytes), {
     encoding: FileSystem.EncodingType.Base64,

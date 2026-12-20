@@ -29,6 +29,7 @@ export interface DocumentRecord {
   cloudProvider: CloudProviderType;
   cloudSyncStatus: SyncStatus;
   createdAt: number;
+  deletedAt?: number | null;
 }
 
 export interface CollectionRecord {

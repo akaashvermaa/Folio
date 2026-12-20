@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Modal,
   Pressable,
@@ -15,15 +16,19 @@ import { FlashList } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import {
+  Archive,
   ArrowLeft,
   Check,
   ChevronRight,
   FilePlus2,
   Folder,
+  FolderPlus,
   FolderUp,
+  Layers,
   Menu,
   Pencil,
   Pin,
+  Plus,
   Search,
   Share2,
   Star,
@@ -35,6 +40,7 @@ import {
 import { useDocumentStore } from '../../src/store/useDocumentStore';
 import { useThemeTransitionStore } from '../../src/store/useThemeTransitionStore';
 import { showDialog } from '../../src/store/useDialogStore';
+import { showToast } from '../../src/store/useToastStore';
 import { getTheme } from '../../src/theme/colors';
 import {
   CATEGORY_META,
@@ -42,11 +48,16 @@ import {
   cleanTitleWithoutExt,
   formatFileSize,
 } from '../../src/services/fileCategorizer';
+import {
+  SmartFilterId,
+  matchesSmartFilter,
+} from '../../src/services/duplicateFinder';
 import { DocumentCategory, DocumentRecord } from '../../src/types/document';
 import { CategoryDrawer } from '../../src/components/CategoryDrawer';
 import { EclipseToggle } from '../../src/components/EclipseToggle';
 import { FileTypeIcon } from '../../src/components/FileTypeIcon';
 import { RenameModal } from '../../src/components/RenameModal';
+import { SwipeableDocRow } from '../../src/components/SwipeableDocRow';
 import { ALL_TOOLS_META, ToolId } from '../../src/constants/toolsCatalog';
 import {
   AnimatedPopIcon,
@@ -78,12 +89,14 @@ export default function CommandCentreScreen() {
     activeCollectionId,
     activeTagId,
     searchQuery,
+    sortBy,
     darkMode,
     recentsWindowDays,
     pinnedToolIds,
     setCategory,
     setActiveCollection,
     setSearchQuery,
+    setSortBy,
     toggleDarkMode,
     importFiles,
     toggleDocFavorite,
@@ -93,12 +106,27 @@ export default function CommandCentreScreen() {
     renameDoc,
     deleteDoc,
     deleteDocs,
+    batchPinDocs,
+    batchAssignToCollection,
     addCollection,
     removeCollection,
     assignDocToCollection,
     unassignDocFromCollection,
     refreshDocuments,
   } = useDocumentStore();
+
+  const [activeSmartFilter, setActiveSmartFilter] = useState<SmartFilterId | null>(null);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [newFolderDraft, setNewFolderDraft] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const collectionDocIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const docs of Object.values(collectionDocsMap)) {
+      for (const d of docs) set.add(d.id);
+    }
+    return set;
+  }, [collectionDocsMap]);
 
   const activeCollection = useMemo(
     () =>
@@ -112,7 +140,8 @@ export default function CommandCentreScreen() {
     activeCategory === 'all' &&
     !searchQuery.trim() &&
     !activeCollectionId &&
-    !activeTagId;
+    !activeTagId &&
+    !activeSmartFilter;
 
   const totalLibraryBytes = useMemo(
     () => allDocuments.reduce((sum, d) => sum + Math.max(0, d.sizeBytes), 0),
@@ -141,11 +170,39 @@ export default function CommandCentreScreen() {
 
   const [dashTab, setDashTab] = useState<DashboardTab>('recent');
 
+  const smartFilteredDocuments = useMemo(() => {
+    if (!activeSmartFilter) return documents;
+    const base =
+      activeCategory === 'all' && !activeCollectionId && !searchQuery.trim()
+        ? allDocuments
+        : documents;
+    const filtered = base.filter((d) =>
+      matchesSmartFilter(d, activeSmartFilter, collectionDocIds)
+    );
+    const sorted = [...filtered];
+    if (sortBy === 'size') sorted.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    else if (sortBy === 'name')
+      sorted.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    else if (sortBy === 'opened')
+      sorted.sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
+    else sorted.sort((a, b) => b.modifiedAt - a.modifiedAt);
+    return sorted;
+  }, [
+    activeSmartFilter,
+    activeCategory,
+    activeCollectionId,
+    searchQuery,
+    allDocuments,
+    documents,
+    collectionDocIds,
+    sortBy,
+  ]);
+
   const listDocuments = isDashboardView
     ? dashTab === 'exports'
       ? exportDocuments
       : recentDocuments
-    : documents;
+    : smartFilteredDocuments;
 
   const theme = getTheme(darkMode);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -160,7 +217,7 @@ export default function CommandCentreScreen() {
 
   useEffect(() => {
     setSelectedIds([]);
-  }, [activeCategory, activeCollectionId, searchQuery, dashTab]);
+  }, [activeCategory, activeCollectionId, searchQuery, dashTab, activeSmartFilter]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -201,24 +258,104 @@ export default function CommandCentreScreen() {
     );
   };
 
+  const selectedDocs = useMemo(() => {
+    const idSet = new Set(selectedIds);
+    return allDocuments.filter((d) => idSet.has(d.id));
+  }, [allDocuments, selectedIds]);
+
+  const selectedPdfs = useMemo(
+    () => selectedDocs.filter((d) => d.category === 'pdf'),
+    [selectedDocs]
+  );
+
   const confirmBatchDelete = () => {
     const count = selectedIds.length;
     if (count === 0) return;
-    showDialog(
-      `Delete ${count} ${count === 1 ? 'File' : 'Files'}`,
-      `Remove ${count} selected ${count === 1 ? 'file' : 'files'} from Folio?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: `Delete (${count})`,
-          style: 'destructive',
-          onPress: async () => {
-            await deleteDocs(selectedIds);
-            setSelectedIds([]);
-          },
-        },
-      ]
-    );
+    void (async () => {
+      await deleteDocs(selectedIds);
+      setSelectedIds([]);
+    })();
+  };
+
+  const handleBatchMergePdfs = async () => {
+    if (selectedPdfs.length < 2 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const { readFileAsUint8Array, saveBinaryDocument } = await import(
+        '../../src/services/documentCreator'
+      );
+      const { mergePdfSequential } = await import('../../src/engines/pdfEngine');
+      const { bytes, pageCount } = await mergePdfSequential(
+        selectedPdfs.map((d) => () => readFileAsUint8Array(d.uri))
+      );
+      const baseTitle = cleanTitleWithoutExt(selectedPdfs[0].displayName);
+      const saved = await saveBinaryDocument(
+        `${baseTitle}_merged.pdf`,
+        bytes,
+        'application/pdf',
+        'Edits'
+      );
+      await refreshDocuments();
+      setSelectedIds([]);
+      showToast(
+        `Merged ${selectedPdfs.length} PDFs (${pageCount} pages)`,
+        'Open',
+        () => router.push(`/viewer/${saved.id}`)
+      );
+    } catch (err) {
+      showDialog(
+        'Merge Failed',
+        err instanceof Error ? err.message : 'Unable to merge selected PDFs'
+      );
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchZip = async () => {
+    if (selectedDocs.length === 0 || batchBusy) return;
+    const totalBytes = selectedDocs.reduce((s, d) => s + Math.max(0, d.sizeBytes), 0);
+    if (totalBytes > 60 * 1024 * 1024) {
+      showDialog(
+        'Selection Too Large',
+        'Keep batch ZIP archives under 60 MB on mobile.'
+      );
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const { readFileAsUint8Array, saveBinaryDocument } = await import(
+        '../../src/services/documentCreator'
+      );
+      const { createZipSequential } = await import('../../src/engines/archiveEngine');
+      const zipBytes = await createZipSequential(
+        selectedDocs.map((d) => ({
+          name: d.displayName,
+          loadBytes: () => readFileAsUint8Array(d.uri),
+        }))
+      );
+      const baseTitle = cleanTitleWithoutExt(selectedDocs[0].displayName);
+      const saved = await saveBinaryDocument(
+        `${baseTitle}_bundle.zip`,
+        zipBytes,
+        'application/zip',
+        'Edits'
+      );
+      await refreshDocuments();
+      setSelectedIds([]);
+      showToast(
+        `Created ZIP with ${selectedDocs.length} files`,
+        'Open',
+        () => router.push(`/viewer/${saved.id}`)
+      );
+    } catch (err) {
+      showDialog(
+        'ZIP Failed',
+        err instanceof Error ? err.message : 'Unable to archive selected files'
+      );
+    } finally {
+      setBatchBusy(false);
+    }
   };
 
   const handleCreateNote = async () => {
@@ -234,14 +371,7 @@ export default function CommandCentreScreen() {
   };
 
   const confirmDelete = (doc: DocumentRecord) => {
-    showDialog(
-      'Remove from Folio',
-      `Remove "${cleanTitleWithoutExt(doc.displayName)}" from your library?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Remove', style: 'destructive', onPress: () => void deleteDoc(doc.id) },
-      ]
-    );
+    void deleteDoc(doc.id);
   };
 
   // Inset row rendered inside a unified monochrome category card (zero "box soup")
@@ -321,98 +451,111 @@ export default function CommandCentreScreen() {
     );
   };
 
-  // Full action row for All, Categories, Exports, Folders, and Search (Long-press to multi-select)
+  // Full action row for All, Categories, Exports, Folders, and Search (Swipe or Long-press)
   const renderDocRow = ({ item }: { item: DocumentRecord }) => {
     const title = cleanTitleWithoutExt(item.displayName);
     const isSelected = selectedIds.includes(item.id);
     return (
-      <SpringPressable
-        onPress={() =>
-          selectionMode ? toggleSelection(item.id) : router.push(`/viewer/${item.id}`)
-        }
-        onLongPress={() => toggleSelection(item.id)}
-        scaleTo={0.98}
-        style={[
-          styles.docCard,
-          {
-            backgroundColor: theme.surface,
-            borderColor: isSelected ? theme.accent : theme.border,
-            borderWidth: isSelected ? 1.5 : 1,
-          },
-        ]}
+      <SwipeableDocRow
+        theme={theme}
+        isPinned={item.isFavorite}
+        disabled={selectionMode}
+        onPin={() => void toggleDocFavorite(item.id)}
+        onRename={() => {
+          setRenameTarget(item);
+          setRenameDraft(cleanTitleWithoutExt(item.displayName));
+        }}
+        onTrash={() => confirmDelete(item)}
       >
-        {selectionMode ? (
-          <View
-            style={[
-              styles.selectBox,
-              {
-                backgroundColor: isSelected ? theme.accent : 'transparent',
-                borderColor: isSelected ? theme.accent : theme.border,
-              },
-            ]}
-          >
-            {isSelected && <Check size={13} color={theme.accentText} />}
+        <SpringPressable
+          onPress={() =>
+            selectionMode ? toggleSelection(item.id) : router.push(`/viewer/${item.id}`)
+          }
+          onLongPress={() => toggleSelection(item.id)}
+          scaleTo={0.98}
+          style={[
+            styles.docCard,
+            {
+              backgroundColor: theme.surface,
+              borderColor: isSelected ? theme.accent : theme.border,
+              borderWidth: isSelected ? 1.5 : 1,
+            },
+          ]}
+        >
+          {selectionMode ? (
+            <View
+              style={[
+                styles.selectBox,
+                {
+                  backgroundColor: isSelected ? theme.accent : 'transparent',
+                  borderColor: isSelected ? theme.accent : theme.border,
+                },
+              ]}
+            >
+              {isSelected && <Check size={13} color={theme.accentText} />}
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.extBadge,
+                { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+              ]}
+            >
+              <FileTypeIcon category={item.category} color={theme.text} size={17} />
+            </View>
+          )}
+          <View style={styles.docInfo}>
+            <Text numberOfLines={1} style={[styles.docTitle, { color: theme.text }]}>
+              {title}
+            </Text>
+            <Text numberOfLines={1} style={[styles.insetMeta, { color: theme.textMuted }]}>
+              {item.extension.slice(0, 4).toUpperCase()} · {formatFileSize(item.sizeBytes)} ·{' '}
+              {formatShortDate(item.lastOpenedAt ?? item.modifiedAt)}
+            </Text>
           </View>
-        ) : (
-          <View
-            style={[
-              styles.extBadge,
-              { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
-            ]}
-          >
-            <FileTypeIcon category={item.category} color={theme.text} size={17} />
-          </View>
-        )}
-        <View style={styles.docInfo}>
-          <Text numberOfLines={1} style={[styles.docTitle, { color: theme.text }]}>
-            {title}
-          </Text>
-          <Text numberOfLines={1} style={[styles.insetMeta, { color: theme.textMuted }]}>
-            {item.extension.slice(0, 4).toUpperCase()} · {formatShortDate(item.lastOpenedAt ?? item.modifiedAt)}
-          </Text>
-        </View>
-        {!selectionMode && (
-          <View style={styles.rowActions}>
-            <TouchableOpacity
-              onPress={() => {
-                setRenameTarget(item);
-                setRenameDraft(cleanTitleWithoutExt(item.displayName));
-              }}
-              hitSlop={6}
-              style={styles.iconBtn}
-            >
-              <Pencil size={14} color={theme.textMuted} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => void toggleDocFavorite(item.id)}
-              hitSlop={6}
-              style={styles.iconBtn}
-            >
-              <AnimatedPopIcon active={item.isFavorite}>
-                <Star
-                  size={16}
-                  color={item.isFavorite ? theme.text : theme.textMuted}
-                  fill={item.isFavorite ? theme.text : 'transparent'}
-                />
-              </AnimatedPopIcon>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => void Sharing.shareAsync(item.uri)}
-              hitSlop={6}
-              style={styles.iconBtn}
-            >
-              <Share2 size={15} color={theme.textMuted} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => confirmDelete(item)}
-              hitSlop={6}
-              style={styles.iconBtn}
-            >
-              <Trash2 size={15} color={theme.textMuted} />
-            </TouchableOpacity>
-          </View>
-        )}
-      </SpringPressable>
+          {!selectionMode && (
+            <View style={styles.rowActions}>
+              <TouchableOpacity
+                onPress={() => {
+                  setRenameTarget(item);
+                  setRenameDraft(cleanTitleWithoutExt(item.displayName));
+                }}
+                hitSlop={6}
+                style={styles.iconBtn}
+              >
+                <Pencil size={14} color={theme.textMuted} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => void toggleDocFavorite(item.id)}
+                hitSlop={6}
+                style={styles.iconBtn}
+              >
+                <AnimatedPopIcon active={item.isFavorite}>
+                  <Star
+                    size={16}
+                    color={item.isFavorite ? theme.text : theme.textMuted}
+                    fill={item.isFavorite ? theme.text : 'transparent'}
+                  />
+                </AnimatedPopIcon>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => void Sharing.shareAsync(item.uri)}
+                hitSlop={6}
+                style={styles.iconBtn}
+              >
+                <Share2 size={15} color={theme.textMuted} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => confirmDelete(item)}
+                hitSlop={6}
+                style={styles.iconBtn}
+              >
+                <Trash2 size={15} color={theme.textMuted} />
+              </TouchableOpacity>
+            </View>
+          )}
+        </SpringPressable>
+      </SwipeableDocRow>
     );
   };
 
@@ -556,6 +699,91 @@ export default function CommandCentreScreen() {
           )}
         </View>
       </View>
+
+      {/* Compact Smart Virtual Filters + Quick Sort Strip */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.filterStripWrap}
+        contentContainerStyle={styles.filterStrip}
+      >
+        {(
+          [
+            { id: 'unorganized', label: 'Unorganized' },
+            { id: 'whatsapp', label: 'WhatsApp' },
+            { id: 'large', label: 'Large >5MB' },
+            { id: 'bills', label: 'Bills & Receipts' },
+          ] as { id: SmartFilterId; label: string }[]
+        ).map((chip) => {
+          const active = activeSmartFilter === chip.id;
+          return (
+            <TouchableOpacity
+              key={chip.id}
+              onPress={() =>
+                setActiveSmartFilter((prev) => (prev === chip.id ? null : chip.id))
+              }
+              style={[
+                styles.smartChip,
+                {
+                  backgroundColor: active ? theme.accent : theme.surface,
+                  borderColor: active ? theme.accent : theme.border,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: active ? theme.accentText : theme.textMuted,
+                  fontSize: 11,
+                  fontWeight: '700',
+                }}
+              >
+                {chip.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+
+        {!isDashboardView && (
+          <>
+            <View
+              style={[styles.chipDivider, { backgroundColor: theme.border }]}
+            />
+            {(
+              [
+                { id: 'modified', label: 'Newest' },
+                { id: 'size', label: 'Largest' },
+                { id: 'name', label: 'A–Z' },
+                { id: 'opened', label: 'Opened' },
+              ] as { id: 'modified' | 'size' | 'name' | 'opened'; label: string }[]
+            ).map((s) => {
+              const active = sortBy === s.id;
+              return (
+                <TouchableOpacity
+                  key={s.id}
+                  onPress={() => setSortBy(s.id)}
+                  style={[
+                    styles.smartChip,
+                    {
+                      backgroundColor: active ? theme.surfaceAlt : 'transparent',
+                      borderColor: active ? theme.text : theme.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: active ? theme.text : theme.textMuted,
+                      fontSize: 11,
+                      fontWeight: active ? '800' : '600',
+                    }}
+                  >
+                    {s.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </>
+        )}
+      </ScrollView>
 
       {/* Sculpted Bento Pinned Strip (Dashboard only) */}
       {isDashboardView && (
@@ -902,22 +1130,194 @@ export default function CommandCentreScreen() {
         )}
       </View>
 
-      {/* Refined Floating Quick Tools Capsule */}
-      <SpringPressable
-        scaleTo={0.92}
-        style={[
-          styles.fabCapsule,
-          { backgroundColor: theme.accent, borderColor: theme.border },
-        ]}
-        onPress={() => setCreateOpen(true)}
+      {/* Floating Multi-Select Action Dock OR Quick Tools Capsule */}
+      {selectionMode ? (
+        <View
+          style={[
+            styles.batchDock,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}
+        >
+          {batchBusy ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}>
+              <ActivityIndicator size="small" color={theme.text} />
+              <Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>
+                Processing {selectedIds.length} files…
+              </Text>
+            </View>
+          ) : (
+            <>
+              <TouchableOpacity
+                onPress={() => setFolderPickerOpen(true)}
+                style={styles.dockBtn}
+              >
+                <FolderPlus size={16} color={theme.text} />
+                <Text style={[styles.dockLabel, { color: theme.text }]}>Folder</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={async () => {
+                  await batchPinDocs(selectedIds, true);
+                  setSelectedIds([]);
+                }}
+                style={styles.dockBtn}
+              >
+                <Pin size={16} color={theme.text} />
+                <Text style={[styles.dockLabel, { color: theme.text }]}>Pin</Text>
+              </TouchableOpacity>
+
+              {selectedPdfs.length >= 2 && (
+                <TouchableOpacity
+                  onPress={() => void handleBatchMergePdfs()}
+                  style={styles.dockBtn}
+                >
+                  <Layers size={16} color={theme.text} />
+                  <Text style={[styles.dockLabel, { color: theme.text }]}>Merge</Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                onPress={() => void handleBatchZip()}
+                style={styles.dockBtn}
+              >
+                <Archive size={16} color={theme.text} />
+                <Text style={[styles.dockLabel, { color: theme.text }]}>ZIP</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={confirmBatchDelete}
+                style={[
+                  styles.dockTrashBtn,
+                  { backgroundColor: theme.accent },
+                ]}
+              >
+                <Trash2 size={15} color={theme.accentText} />
+                <Text style={[styles.dockLabel, { color: theme.accentText }]}>
+                  Trash
+                </Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      ) : (
+        <SpringPressable
+          scaleTo={0.92}
+          style={[
+            styles.fabCapsule,
+            { backgroundColor: theme.accent, borderColor: theme.border },
+          ]}
+          onPress={() => setCreateOpen(true)}
+        >
+          <Animated.View style={fabIconStyle}>
+            <Zap size={17} color={theme.accentText} fill={theme.accentText} />
+          </Animated.View>
+          <Text style={[styles.fabCapsuleText, { color: theme.accentText }]}>
+            Quick Tools
+          </Text>
+        </SpringPressable>
+      )}
+
+      {/* Batch Assign to Folder Modal */}
+      <Modal
+        visible={folderPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFolderPickerOpen(false)}
       >
-        <Animated.View style={fabIconStyle}>
-          <Zap size={17} color={theme.accentText} fill={theme.accentText} />
-        </Animated.View>
-        <Text style={[styles.fabCapsuleText, { color: theme.accentText }]}>
-          Quick Tools
-        </Text>
-      </SpringPressable>
+        <View style={styles.modalBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setFolderPickerOpen(false)}
+          />
+          <SpringSheet
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>
+                Add {selectedIds.length} {selectedIds.length === 1 ? 'File' : 'Files'} to Folder
+              </Text>
+              <TouchableOpacity onPress={() => setFolderPickerOpen(false)}>
+                <X size={20} color={theme.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            {/* Inline Quick New Folder */}
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput
+                value={newFolderDraft}
+                onChangeText={setNewFolderDraft}
+                placeholder="New folder name…"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.newFolderInput,
+                  {
+                    backgroundColor: theme.surfaceAlt,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  },
+                ]}
+              />
+              <TouchableOpacity
+                onPress={async () => {
+                  const trimmed = newFolderDraft.trim();
+                  if (!trimmed) return;
+                  const created = await addCollection(trimmed);
+                  await batchAssignToCollection(selectedIds, created.id);
+                  setNewFolderDraft('');
+                  setFolderPickerOpen(false);
+                  setSelectedIds([]);
+                }}
+                style={[
+                  styles.newFolderBtn,
+                  { backgroundColor: theme.accent },
+                ]}
+              >
+                <Plus size={15} color={theme.accentText} />
+                <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '800' }}>
+                  Create
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 240 }} contentContainerStyle={{ gap: 7 }}>
+              {collections.length === 0 ? (
+                <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: 'center', paddingVertical: 14 }}>
+                  No folders yet — type a name above to create one.
+                </Text>
+              ) : (
+                collections.map((col) => (
+                  <TouchableOpacity
+                    key={col.id}
+                    onPress={async () => {
+                      await batchAssignToCollection(selectedIds, col.id);
+                      setFolderPickerOpen(false);
+                      setSelectedIds([]);
+                    }}
+                    style={[
+                      styles.quickToolRow,
+                      { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                    ]}
+                  >
+                    <Folder size={16} color={theme.text} />
+                    <Text
+                      numberOfLines={1}
+                      style={{ flex: 1, color: theme.text, fontSize: 14, fontWeight: '700' }}
+                    >
+                      {col.name}
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                      {(collectionDocsMap[col.id] ?? []).length}
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              )}
+            </ScrollView>
+          </SpringSheet>
+        </View>
+      </Modal>
 
       {/* Quick Pinned Tools Sheet */}
       <Modal
@@ -1486,5 +1886,78 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 8,
+  },
+  filterStripWrap: {
+    flexGrow: 0,
+    marginBottom: 8,
+  },
+  filterStrip: {
+    paddingHorizontal: 16,
+    gap: 7,
+    alignItems: 'center',
+  },
+  smartChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  chipDivider: {
+    width: 1,
+    height: 16,
+    marginHorizontal: 2,
+  },
+  batchDock: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  dockBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  dockTrashBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  dockLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  newFolderInput: {
+    flex: 1,
+    height: 40,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 13,
+  },
+  newFolderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    height: 40,
+    borderRadius: 10,
   },
 });

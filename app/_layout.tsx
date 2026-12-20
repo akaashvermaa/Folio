@@ -17,6 +17,7 @@ import { getTheme } from '../src/theme/colors';
 import { ThemeTransitionOverlay } from '../src/components/ThemeTransitionOverlay';
 import { WelcomeSplash } from '../src/components/WelcomeSplash';
 import { AppDialog } from '../src/components/AppDialog';
+import { UndoToast } from '../src/components/UndoToast';
 
 export default function RootLayout() {
   const router = useRouter();
@@ -100,6 +101,7 @@ export default function RootLayout() {
           <Stack.Screen name="storage" options={{ animation: 'ios_from_right' }} />
         </Stack>
         <ThemeTransitionOverlay />
+        <UndoToast />
         <AppDialog />
         {showWelcome && (
           <WelcomeSplash theme={theme} onFinish={() => setShowWelcome(false)} />

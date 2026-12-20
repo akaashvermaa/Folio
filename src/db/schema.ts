@@ -18,13 +18,15 @@ CREATE TABLE IF NOT EXISTS documents (
   extracted_preview TEXT,
   cloud_provider TEXT NOT NULL DEFAULT 'none',
   cloud_sync_status TEXT NOT NULL DEFAULT 'local',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_documents_category ON documents(category);
 CREATE INDEX IF NOT EXISTS idx_documents_modified ON documents(modified_at DESC);
 CREATE INDEX IF NOT EXISTS idx_documents_opened ON documents(last_opened_at DESC);
 CREATE INDEX IF NOT EXISTS idx_documents_favorite ON documents(is_favorite);
+CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(deleted_at);
 
 CREATE TABLE IF NOT EXISTS collections (
   id TEXT PRIMARY KEY NOT NULL,

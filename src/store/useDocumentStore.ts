@@ -8,26 +8,31 @@ import {
 } from '../types/document';
 import {
   addDocumentToCollection,
+  batchSetFavorite,
   clearAllDocumentRecents,
   clearDocumentRecent,
   clearExportsFromView,
   createCollection,
   createTag,
   deleteCollection,
-  deleteDocumentRecord,
   deleteDocumentRecordsBatch,
   getAllDocuments,
   getCategoryCounts,
   getCollectionDocumentsMap,
   getCollections,
+  getExpiredTrashedDocuments,
   getMetaValue,
   getTags,
+  getTrashedDocuments,
   removeDocumentFromCollection,
   renameDocumentRecord,
+  restoreDocumentRecords,
   searchDocuments,
   setMetaValue,
+  softDeleteDocumentRecords,
   toggleFavorite,
 } from '../db/repository';
+import { showToast } from './useToastStore';
 import {
   deleteManagedFileIfOwned,
   grantAndScanAndroidFolder,
@@ -48,6 +53,8 @@ interface DocumentStoreState {
   allDocuments: DocumentRecord[];
   pinnedDocuments: DocumentRecord[];
   recentDocuments: DocumentRecord[];
+  trashedDocuments: DocumentRecord[];
+  ignoredDuplicateIds: string[];
   collections: CollectionRecord[];
   collectionDocsMap: Record<string, DocumentRecord[]>;
   tags: TagRecord[];
@@ -90,6 +97,13 @@ interface DocumentStoreState {
   renameDoc: (id: string, newName: string) => Promise<void>;
   deleteDoc: (id: string) => Promise<void>;
   deleteDocs: (ids: string[]) => Promise<void>;
+  restoreDocs: (ids: string[]) => Promise<void>;
+  permanentlyDeleteDocs: (ids: string[]) => Promise<void>;
+  emptyTrash: () => Promise<void>;
+  ignoreDuplicateGroup: (groupId: string) => Promise<void>;
+  clearIgnoredDuplicates: () => Promise<void>;
+  batchPinDocs: (ids: string[], favorite?: boolean) => Promise<void>;
+  batchAssignToCollection: (ids: string[], collectionId: string) => Promise<void>;
   addCollection: (name: string, color?: string) => Promise<CollectionRecord>;
   removeCollection: (id: string) => Promise<void>;
   assignDocToCollection: (documentId: string, collectionId: string) => Promise<void>;
@@ -102,6 +116,8 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
   allDocuments: [],
   pinnedDocuments: [],
   recentDocuments: [],
+  trashedDocuments: [],
+  ignoredDuplicateIds: [],
   collections: [],
   collectionDocsMap: {},
   tags: [],
@@ -133,10 +149,11 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
   hydrate: async () => {
     set({ isLoading: true });
     try {
-      const [savedDays, savedQuality, savedPinnedTools] = await Promise.all([
+      const [savedDays, savedQuality, savedPinnedTools, savedIgnoredDups] = await Promise.all([
         getMetaValue('recents_window_days'),
         getMetaValue('pdf_quality'),
         getMetaValue('pinned_tool_ids'),
+        getMetaValue('ignored_duplicate_ids'),
       ]);
       const parsedDays = Number(savedDays);
       if (parsedDays === 3 || parsedDays === 7 || parsedDays === 14 || parsedDays === 30) {
@@ -152,6 +169,20 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
         } catch {
           // Keep default pinned tools
         }
+      }
+      if (savedIgnoredDups) {
+        try {
+          const arr = JSON.parse(savedIgnoredDups);
+          if (Array.isArray(arr)) set({ ignoredDuplicateIds: arr as string[] });
+        } catch {
+          // Ignore malformed value
+        }
+      }
+      // Auto-purge Trash items older than 14 days
+      const expired = await getExpiredTrashedDocuments(14);
+      if (expired.length > 0) {
+        await Promise.all(expired.map((d) => deleteManagedFileIfOwned(d.uri)));
+        await deleteDocumentRecordsBatch(expired.map((d) => d.id));
       }
       await runIncrementalScan();
       await get().refreshDocuments();
@@ -171,25 +202,35 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
     } = get();
 
     const effectiveCategory = activeCategory === 'edits' ? 'all' : activeCategory;
-    const [docs, allDocs, pinned, recents, counts, collections, collectionDocsMap, tags] =
-      await Promise.all([
-        searchQuery.trim()
-          ? searchDocuments(searchQuery, effectiveCategory)
-          : getAllDocuments({
-              category: effectiveCategory,
-              favoritesOnly,
-              collectionId: activeCollectionId ?? undefined,
-              tagId: activeTagId ?? undefined,
-              sortBy,
-            }),
-        getAllDocuments({ sortBy: 'modified' }),
-        getAllDocuments({ favoritesOnly: true, sortBy: 'opened' }),
-        getAllDocuments({ sortBy: 'opened', limit: 30 }),
-        getCategoryCounts(),
-        getCollections(),
-        getCollectionDocumentsMap(),
-        getTags(),
-      ]);
+    const [
+      docs,
+      allDocs,
+      pinned,
+      recents,
+      trashed,
+      counts,
+      collections,
+      collectionDocsMap,
+      tags,
+    ] = await Promise.all([
+      searchQuery.trim()
+        ? searchDocuments(searchQuery, effectiveCategory)
+        : getAllDocuments({
+            category: effectiveCategory,
+            favoritesOnly,
+            collectionId: activeCollectionId ?? undefined,
+            tagId: activeTagId ?? undefined,
+            sortBy,
+          }),
+      getAllDocuments({ sortBy: 'modified' }),
+      getAllDocuments({ favoritesOnly: true, sortBy: 'opened' }),
+      getAllDocuments({ sortBy: 'opened', limit: 30 }),
+      getTrashedDocuments(),
+      getCategoryCounts(),
+      getCollections(),
+      getCollectionDocumentsMap(),
+      getTags(),
+    ]);
 
     const filteredDocs =
       activeCategory === 'edits'
@@ -206,6 +247,7 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
       recentDocuments: recents.filter(
         (d) => d.lastOpenedAt !== null && d.lastOpenedAt >= cutoff
       ),
+      trashedDocuments: trashed,
       categoryCounts: counts,
       collections,
       collectionDocsMap,
@@ -351,23 +393,75 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
   },
 
   deleteDoc: async (id) => {
-    const target =
-      get().allDocuments.find((d) => d.id === id) ??
-      get().documents.find((d) => d.id === id);
-    if (target) {
-      await deleteManagedFileIfOwned(target.uri);
-    }
-    await deleteDocumentRecord(id);
-    await get().refreshDocuments();
+    await get().deleteDocs([id]);
   },
 
   deleteDocs: async (ids) => {
     if (ids.length === 0) return;
+    await softDeleteDocumentRecords(ids);
+    await get().refreshDocuments();
+    const label = ids.length === 1 ? 'Moved 1 file to Trash' : `Moved ${ids.length} files to Trash`;
+    showToast(label, 'Undo', async () => {
+      await get().restoreDocs(ids);
+    });
+  },
+
+  restoreDocs: async (ids) => {
+    if (ids.length === 0) return;
+    await restoreDocumentRecords(ids);
+    await get().refreshDocuments();
+  },
+
+  permanentlyDeleteDocs: async (ids) => {
+    if (ids.length === 0) return;
     const idSet = new Set(ids);
-    const targets = get().allDocuments.filter((d) => idSet.has(d.id));
+    const targets = [
+      ...get().trashedDocuments,
+      ...get().allDocuments,
+    ].filter((d) => idSet.has(d.id));
     await Promise.all(targets.map((t) => deleteManagedFileIfOwned(t.uri)));
     await deleteDocumentRecordsBatch(ids);
     await get().refreshDocuments();
+  },
+
+  emptyTrash: async () => {
+    const ids = get().trashedDocuments.map((d) => d.id);
+    if (ids.length === 0) return;
+    await get().permanentlyDeleteDocs(ids);
+  },
+
+  ignoreDuplicateGroup: async (groupId) => {
+    const current = get().ignoredDuplicateIds;
+    if (current.includes(groupId)) return;
+    const next = [...current, groupId];
+    set({ ignoredDuplicateIds: next });
+    await setMetaValue('ignored_duplicate_ids', JSON.stringify(next));
+  },
+
+  clearIgnoredDuplicates: async () => {
+    set({ ignoredDuplicateIds: [] });
+    await setMetaValue('ignored_duplicate_ids', '[]');
+  },
+
+  batchPinDocs: async (ids, favorite = true) => {
+    if (ids.length === 0) return;
+    await batchSetFavorite(ids, favorite);
+    await get().refreshDocuments();
+    showToast(
+      favorite
+        ? `Pinned ${ids.length} ${ids.length === 1 ? 'file' : 'files'}`
+        : `Unpinned ${ids.length} ${ids.length === 1 ? 'file' : 'files'}`
+    );
+  },
+
+  batchAssignToCollection: async (ids, collectionId) => {
+    if (ids.length === 0) return;
+    await Promise.all(ids.map((id) => addDocumentToCollection(id, collectionId)));
+    await get().refreshDocuments();
+    const col = get().collections.find((c) => c.id === collectionId);
+    showToast(
+      `Added ${ids.length} ${ids.length === 1 ? 'file' : 'files'} to ${col?.name ?? 'Folder'}`
+    );
   },
 
   addCollection: async (name, color) => {

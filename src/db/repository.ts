@@ -17,6 +17,19 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (dbInstance) return dbInstance;
   const db = await SQLite.openDatabaseAsync(DB_NAME);
   await db.execAsync(SCHEMA_SQL);
+  // Safe additive migration for existing installs without deleted_at
+  try {
+    await db.execAsync('ALTER TABLE documents ADD COLUMN deleted_at INTEGER;');
+  } catch {
+    // Column already exists
+  }
+  try {
+    await db.execAsync(
+      'CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(deleted_at);'
+    );
+  } catch {
+    // Index already exists
+  }
   dbInstance = db;
   return db;
 }
@@ -38,6 +51,7 @@ interface DocumentRow {
   cloud_provider: CloudProviderType;
   cloud_sync_status: SyncStatus;
   created_at: number;
+  deleted_at?: number | null;
 }
 
 function mapRowToDocument(row: DocumentRow): DocumentRecord {
@@ -58,6 +72,7 @@ function mapRowToDocument(row: DocumentRow): DocumentRecord {
     cloudProvider: row.cloud_provider,
     cloudSyncStatus: row.cloud_sync_status,
     createdAt: row.created_at,
+    deletedAt: row.deleted_at ?? null,
   };
 }
 
@@ -185,7 +200,7 @@ export async function getAllDocuments(options?: {
   limit?: number;
 }): Promise<DocumentRecord[]> {
   const db = await getDatabase();
-  const whereClauses: string[] = [];
+  const whereClauses: string[] = ['d.deleted_at IS NULL'];
   const params: (string | number)[] = [];
   let joinSql = '';
 
@@ -260,7 +275,7 @@ export async function searchDocuments(
     const ftsRows = await db.getAllAsync<DocumentRow>(
       `SELECT d.* FROM documents d
        INNER JOIN documents_fts fts ON fts.document_id = d.id
-       WHERE documents_fts MATCH ? ${categoryFilter}
+       WHERE d.deleted_at IS NULL AND documents_fts MATCH ? ${categoryFilter}
        ORDER BY rank, d.modified_at DESC
        LIMIT 200`,
       params
@@ -277,7 +292,7 @@ export async function searchDocuments(
 
   const rows = await db.getAllAsync<DocumentRow>(
     `SELECT d.* FROM documents d
-     WHERE (LOWER(d.display_name) LIKE ? OR LOWER(d.extension) LIKE ? OR LOWER(d.source_folder) LIKE ?)
+     WHERE d.deleted_at IS NULL AND (LOWER(d.display_name) LIKE ? OR LOWER(d.extension) LIKE ? OR LOWER(d.source_folder) LIKE ?)
      ${categoryFilter}
      ORDER BY d.modified_at DESC
      LIMIT 200`,
@@ -302,7 +317,7 @@ export async function findDuplicateDocument(
   if (!displayName || sizeBytes <= 0) return null;
   const db = await getDatabase();
   const row = await db.getFirstAsync<DocumentRow>(
-    'SELECT * FROM documents WHERE LOWER(display_name) = LOWER(?) AND size_bytes = ? LIMIT 1',
+    'SELECT * FROM documents WHERE deleted_at IS NULL AND LOWER(display_name) = LOWER(?) AND size_bytes = ? LIMIT 1',
     [displayName.trim(), sizeBytes]
   );
   return row ? mapRowToDocument(row) : null;
@@ -385,10 +400,63 @@ export async function deleteDocumentRecordsBatch(ids: string[]): Promise<void> {
   );
 }
 
+export async function softDeleteDocumentRecords(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await getDatabase();
+  const placeholders = ids.map(() => '?').join(',');
+  await db.runAsync(
+    `UPDATE documents SET deleted_at = ? WHERE id IN (${placeholders})`,
+    [Date.now(), ...ids]
+  );
+}
+
+export async function restoreDocumentRecords(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await getDatabase();
+  const placeholders = ids.map(() => '?').join(',');
+  await db.runAsync(
+    `UPDATE documents SET deleted_at = NULL WHERE id IN (${placeholders})`,
+    ids
+  );
+}
+
+export async function getTrashedDocuments(): Promise<DocumentRecord[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<DocumentRow>(
+    'SELECT * FROM documents WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC'
+  );
+  return rows.map(mapRowToDocument);
+}
+
+export async function getExpiredTrashedDocuments(maxAgeDays = 14): Promise<DocumentRecord[]> {
+  const db = await getDatabase();
+  const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  const rows = await db.getAllAsync<DocumentRow>(
+    'SELECT * FROM documents WHERE deleted_at IS NOT NULL AND deleted_at < ?',
+    [cutoff]
+  );
+  return rows.map(mapRowToDocument);
+}
+
+export async function updateDocumentContentHash(id: string, hash: string): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync('UPDATE documents SET content_hash = ? WHERE id = ?', [hash, id]);
+}
+
+export async function batchSetFavorite(ids: string[], favorite: boolean): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await getDatabase();
+  const placeholders = ids.map(() => '?').join(',');
+  await db.runAsync(
+    `UPDATE documents SET is_favorite = ? WHERE id IN (${placeholders})`,
+    [favorite ? 1 : 0, ...ids]
+  );
+}
+
 export async function getCategoryCounts(): Promise<Record<DocumentCategory | 'all', number>> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<{ category: DocumentCategory; cnt: number }>(
-    'SELECT category, COUNT(*) as cnt FROM documents GROUP BY category'
+    'SELECT category, COUNT(*) as cnt FROM documents WHERE deleted_at IS NULL GROUP BY category'
   );
   const counts: Record<DocumentCategory | 'all', number> = {
     all: 0,
@@ -414,7 +482,7 @@ export async function getIndexedLibraryStats(): Promise<{
 }> {
   const db = await getDatabase();
   const row = await db.getFirstAsync<{ cnt: number; total_bytes: number | null }>(
-    'SELECT COUNT(*) as cnt, SUM(size_bytes) as total_bytes FROM documents'
+    'SELECT COUNT(*) as cnt, SUM(size_bytes) as total_bytes FROM documents WHERE deleted_at IS NULL'
   );
   return {
     fileCount: row?.cnt ?? 0,
@@ -433,9 +501,10 @@ export async function getCollections(): Promise<CollectionRecord[]> {
     created_at: number;
     doc_count: number;
   }>(
-    `SELECT c.*, COUNT(dc.document_id) as doc_count
+    `SELECT c.*, COUNT(d.id) as doc_count
      FROM collections c
      LEFT JOIN document_collections dc ON dc.collection_id = c.id
+     LEFT JOIN documents d ON d.id = dc.document_id AND d.deleted_at IS NULL
      GROUP BY c.id
      ORDER BY c.created_at DESC`
   );
@@ -499,6 +568,7 @@ export async function getCollectionDocumentsMap(): Promise<
     `SELECT d.*, dc.collection_id
      FROM document_collections dc
      INNER JOIN documents d ON d.id = dc.document_id
+     WHERE d.deleted_at IS NULL
      ORDER BY dc.added_at DESC`
   );
   const map: Record<string, DocumentRecord[]> = {};
