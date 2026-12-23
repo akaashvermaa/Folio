@@ -49,16 +49,52 @@ export async function createNewNote(
   });
 }
 
+/**
+ * Ensures file:// URIs with raw spaces, #, or ? in path segments are safely percent-encoded
+ * so Android Uri.parse() does not truncate filenames.
+ */
+export function normalizeLocalFileUri(uri: string): string {
+  if (!uri.startsWith('file://')) return uri;
+  const rawPath = uri.slice('file://'.length);
+  const encodedPath = rawPath
+    .split('/')
+    .map((seg) => {
+      if (!seg) return seg;
+      try {
+        return encodeURIComponent(decodeURIComponent(seg));
+      } catch {
+        return encodeURIComponent(seg);
+      }
+    })
+    .join('/');
+  return `file://${encodedPath}`;
+}
+
 export async function readFileAsUint8Array(uri: string): Promise<Uint8Array> {
+  const candidates = uri.startsWith('file://')
+    ? Array.from(new Set([uri, normalizeLocalFileUri(uri)]))
+    : [uri];
+
+  let lastErr: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      const base64 = await FileSystem.readAsStringAsync(candidate, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      return base64ToUint8Array(base64);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
   try {
-    const base64 = await FileSystem.readAsStringAsync(uri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    return base64ToUint8Array(base64);
-  } catch {
     const res = await fetch(uri);
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf);
+  } catch {
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error('Unable to read document bytes');
   }
 }
 

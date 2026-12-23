@@ -65,9 +65,10 @@ export default function SettingsScreen() {
       await refreshStats();
 
       if (res.needsAllFilesPermission) {
+        const detail = res.errors.length > 0 ? `\n\nDetails: ${res.errors[0]}` : '';
         showDialog(
           'Storage Permission Needed',
-          'Tap "Grant Access" to open Android\'s All files access screen, turn Folio ON, then tap Scan again.',
+          `Tap "Grant Access" to open Android's All files access screen, turn Folio ON, then fully close and reopen Folio before scanning again.${detail}`,
           [
             { text: 'Cancel', style: 'cancel' },
             {
@@ -89,6 +90,10 @@ export default function SettingsScreen() {
             : `Your library is up to date (${secs}s).`;
         showDialog('Device Scan Complete', summary);
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unexpected error while scanning device files.';
+      console.error('[Folio Scan]', err);
+      showDialog('Device Scan Failed', msg);
     } finally {
       setScanningAll(false);
       setScanProgress(null);

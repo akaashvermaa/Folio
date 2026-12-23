@@ -15,6 +15,7 @@ import { DocumentRecord } from '../types/document';
 import { ThemeColors } from '../theme/colors';
 import { annotatePdfPage } from '../engines/pdfEngine';
 import {
+  normalizeLocalFileUri,
   readFileAsUint8Array,
   writeUint8ArrayToFile,
 } from '../services/documentCreator';
@@ -35,14 +36,27 @@ interface Props {
 }
 
 async function readPdfBase64Safely(uri: string): Promise<string> {
+  const candidates = uri.startsWith('file://')
+    ? Array.from(new Set([uri, normalizeLocalFileUri(uri)]))
+    : [uri];
+
+  let lastErr: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      return await FileSystem.readAsStringAsync(candidate, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
   try {
-    return await FileSystem.readAsStringAsync(uri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-  } catch {
     const res = await fetch(uri);
     const buf = await res.arrayBuffer();
     return uint8ArrayToBase64(new Uint8Array(buf));
+  } catch {
+    throw lastErr instanceof Error ? lastErr : new Error('Could not read PDF file');
   }
 }
 

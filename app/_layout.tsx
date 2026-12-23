@@ -30,17 +30,33 @@ export default function RootLayout() {
   useEffect(() => {
     void hydrate();
 
+    let lastHandledUrl: string | null = null;
+    let lastHandledAt = 0;
+
     const processUrl = async (url: string | null) => {
       if (!url) return;
+      if (!url.startsWith('content://') && !url.startsWith('file://')) return;
+
+      const now = Date.now();
+      if (url === lastHandledUrl && now - lastHandledAt < 1500) return;
+      lastHandledUrl = url;
+      lastHandledAt = now;
+
       try {
         const doc = await handleIncomingFileUrl(url);
         if (doc) {
           setShowWelcome(false);
           await refreshDocuments();
-          router.push(`/viewer/${doc.id}`);
+          // Defer slightly so expo-router's +native-intent '/' redirect settles first
+          setTimeout(() => {
+            router.push(`/viewer/${doc.id}`);
+          }, 180);
         }
-      } catch {
-        // Never crash on malformed incoming OS intent
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to open the shared file.';
+        console.error('[Folio Intent]', url, err);
+        showDialog('Could Not Open File', message);
       }
     };
 

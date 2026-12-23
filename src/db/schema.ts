@@ -26,7 +26,6 @@ CREATE INDEX IF NOT EXISTS idx_documents_category ON documents(category);
 CREATE INDEX IF NOT EXISTS idx_documents_modified ON documents(modified_at DESC);
 CREATE INDEX IF NOT EXISTS idx_documents_opened ON documents(last_opened_at DESC);
 CREATE INDEX IF NOT EXISTS idx_documents_favorite ON documents(is_favorite);
-CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(deleted_at);
 
 CREATE TABLE IF NOT EXISTS collections (
   id TEXT PRIMARY KEY NOT NULL,
