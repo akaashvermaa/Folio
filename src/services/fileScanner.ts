@@ -235,7 +235,7 @@ export async function runIncrementalScan(): Promise<ScanResult> {
     try {
       const files = await FileSystem.readDirectoryAsync(dir);
       for (const fileName of files) {
-        const fullUri = `${dir}${fileName}`;
+        const fullUri = `${dir}${encodeURIComponent(fileName)}`;
         const info = await FileSystem.getInfoAsync(fullUri);
         if (!info.exists || info.isDirectory) continue;
 
@@ -358,15 +358,15 @@ const ANDROID_DEVICE_SCAN_DIRS = [
   { uri: 'file:///storage/emulated/0/Download/', source: 'Downloads' },
   { uri: 'file:///storage/emulated/0/Documents/', source: 'Documents' },
   {
-    uri: 'file:///storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/',
+    uri: 'file:///storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp%20Documents/',
     source: 'WhatsApp',
   },
   {
-    uri: 'file:///storage/emulated/0/WhatsApp/Media/WhatsApp Documents/',
+    uri: 'file:///storage/emulated/0/WhatsApp/Media/WhatsApp%20Documents/',
     source: 'WhatsApp',
   },
   {
-    uri: 'file:///storage/emulated/0/Telegram/Telegram Documents/',
+    uri: 'file:///storage/emulated/0/Telegram/Telegram%20Documents/',
     source: 'Telegram',
   },
 ];
@@ -382,7 +382,8 @@ async function walkAndroidDirectory(
     const entries = await FileSystem.readDirectoryAsync(dirUri);
     for (const entryName of entries) {
       if (entryName.startsWith('.')) continue;
-      const fullUri = `${dirUri}${entryName}`;
+      const encodedName = encodeURIComponent(entryName);
+      const fullUri = `${dirUri}${encodedName}`;
       try {
         const info = await FileSystem.getInfoAsync(fullUri);
         if (!info.exists) continue;
@@ -415,12 +416,17 @@ async function walkAndroidDirectory(
           extractedPreview: null,
         });
         result.added += 1;
-      } catch {
-        // Skip unreadable individual entry
+      } catch (entryErr) {
+        result.errors.push(
+          `${entryName}: ${entryErr instanceof Error ? entryErr.message : String(entryErr)}`
+        );
       }
     }
     return true;
-  } catch {
+  } catch (dirErr) {
+    result.errors.push(
+      `${source}: ${dirErr instanceof Error ? dirErr.message : String(dirErr)}`
+    );
     return false;
   }
 }

@@ -58,12 +58,14 @@ export default function UniversalViewerScreen() {
 
   const [doc, setDoc] = useState<DocumentRecord | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(mode === 'edit');
   const [renameOpen, setRenameOpen] = useState(false);
 
   const loadDoc = async () => {
     if (!id) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const record = await getDocumentById(id);
       setDoc(record);
@@ -71,6 +73,9 @@ export default function UniversalViewerScreen() {
         await markDocumentOpened(record.id);
         void refreshDocuments();
       }
+    } catch (err) {
+      console.error('[Folio Viewer]', id, err);
+      setLoadError(err instanceof Error ? err.message : 'Unable to load document');
     } finally {
       setLoading(false);
     }
@@ -88,15 +93,17 @@ export default function UniversalViewerScreen() {
     );
   }
 
-  if (!doc) {
+  if (loadError || !doc) {
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: theme.bg }]}>
-        <Text style={{ color: theme.text, fontWeight: '700' }}>Document not found</Text>
+        <Text style={{ color: theme.text, fontWeight: '700', textAlign: 'center' }}>
+          {loadError || 'Document not found'}
+        </Text>
         <TouchableOpacity
           style={[styles.backPill, { backgroundColor: theme.accent }]}
           onPress={() => router.back()}
         >
-          <Text style={{ color: '#FFF', fontWeight: '700' }}>Go Back</Text>
+          <Text style={{ color: theme.accentText, fontWeight: '700' }}>Go Back</Text>
         </TouchableOpacity>
       </SafeAreaView>
     );

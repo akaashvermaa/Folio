@@ -12,26 +12,37 @@ import {
 const DB_NAME = 'doccommand_v1.db';
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
+let dbInitPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (dbInstance) return dbInstance;
-  const db = await SQLite.openDatabaseAsync(DB_NAME);
-  await db.execAsync(SCHEMA_SQL);
-  // Safe additive migration for existing installs without deleted_at
-  try {
-    await db.execAsync('ALTER TABLE documents ADD COLUMN deleted_at INTEGER;');
-  } catch {
-    // Column already exists
-  }
-  try {
+  if (dbInitPromise) return dbInitPromise;
+
+  dbInitPromise = (async () => {
+    const db = await SQLite.openDatabaseAsync(DB_NAME);
+    await db.execAsync(SCHEMA_SQL);
+
+    // Safe additive migration for existing installs created before deleted_at existed
+    const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(documents)');
+    const hasDeletedAt = cols.some((c) => c.name === 'deleted_at');
+    if (!hasDeletedAt) {
+      await db.execAsync('ALTER TABLE documents ADD COLUMN deleted_at INTEGER;');
+    }
+
     await db.execAsync(
       'CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(deleted_at);'
     );
-  } catch {
-    // Index already exists
+
+    dbInstance = db;
+    return db;
+  })();
+
+  try {
+    return await dbInitPromise;
+  } catch (err) {
+    dbInitPromise = null;
+    throw err;
   }
-  dbInstance = db;
-  return db;
 }
 
 interface DocumentRow {
