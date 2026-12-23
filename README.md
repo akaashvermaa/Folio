@@ -2,7 +2,9 @@
 
 > **Zero ads. Zero accounts. 100% offline.** One fast, pure-monochrome command centre for every PDF, Word, PowerPoint, CSV/Excel, ZIP, Note, and Image on Android.
 
-**[Download Latest Android APK (`v1.0.0`)](https://github.com/akaashvermaa/Phone_Utility/releases/latest)**
+**[Download Latest Android APK (`v1.0.1`)](https://github.com/akaashvermaa/Phone_Utility/releases/latest/download/folio.apk)** · **[View Release Notes](https://github.com/akaashvermaa/Phone_Utility/releases/latest)**
+
+> **Quick Android Install:** Tap the APK link above on your phone → open the downloaded `folio.apk` → allow *Install unknown apps* if prompted (and tap *More details → Install anyway* if Play Protect shows an unrecognized-developer notice).
 
 ---
 
@@ -47,31 +49,16 @@
 - **Smart Picker**: Loads only the 6 most recent eligible files by default (with search across the full library) to keep memory usage low.
 - **Exports Management**: All tool outputs save to **Exports**, with **Clear All** (interface-only—preserves files in Categories/disk across rescans).
 
-### 4. Storage & Duplicates Analyzer (`app/storage.tsx`, `src/services/duplicateFinder.ts`)
+### 4. Storage, Cleanup, Smart Duplicates & 14-Day Trash (`app/storage.tsx`, `src/services/duplicateFinder.ts`, `src/services/contentHasher.ts`)
 - **Total Storage Overview**: Displays total indexed library size, file count, and cache size with 1-tap cache cleanup.
 - **Per-Category Breakdown**: Monochrome horizontal storage bars sorted largest-first; tap any category to inspect its files.
-- **Exact Duplicates & Similar Files**: Groups exact duplicates (same size + normalized name) and similar names (e.g. `Resume.pdf`, `Resume (1).pdf`, `Resume_copy.pdf`), calculates reclaimable space, and provides 1-tap **Select Duplicates** (keeps newest copy) + batch delete.
+- **Exact Duplicates & Similar Files**: Groups exact content-hash duplicates and similar names (e.g. `Resume.pdf`, `Resume (1).pdf`, `Resume_copy.pdf`), calculates reclaimable space, and provides 1-tap **Select Duplicates** (keeps newest copy) + batch delete.
+- **14-Day Soft-Delete Trash with Undo**: Deleting documents moves them to Trash with an instant **Undo** toast; items can be restored anytime within 14 days before automatic purge.
 
 ### 5. Android System Integration (`plugins/withFileHandlers.js`, `src/services/`)
-- **Whole-Phone Document Scanning (`fileScanner.ts`)**: Scans Downloads, Documents, WhatsApp Documents, and Telegram Documents using Android `MANAGE_EXTERNAL_STORAGE` (jumping directly to Folio's exact Android All Files Access toggle) with a live progress bar.
-- **OS "Open With" Intent Handler (`intentHandler.ts`, `magicBytes.ts`)**: Handles `ACTION_VIEW` and `ACTION_SEND` `content://` URIs (including extensionless WhatsApp UUID URIs) using `ContentResolver` + magic-bytes header sniffing (`%PDF-`, PNG/JPG/WEBP, ZIP/OOXML `word/`/`xl/`/`ppt/`).
+- **Whole-Phone Document Scanning (`fileScanner.ts`)**: Scans Downloads, Documents, WhatsApp Documents, and Telegram Documents using Android `MANAGE_EXTERNAL_STORAGE` (jumping directly to Folio's exact Android All Files Access toggle) with incremental rescan deduplication and a live progress bar.
+- **OS "Open With" Intent Handler (`intentHandler.ts`, `magicBytes.ts`)**: Handles `ACTION_VIEW` `content://` URIs (including extensionless WhatsApp UUID URIs) using `ContentResolver` + magic-bytes header sniffing (`%PDF-`, PNG/JPG/WEBP, ZIP/OOXML `word/`/`xl/`/`ppt/`), with an inline rename bar for external files.
 - **Clean Display Names (`fileCategorizer.ts`)**: Automatically strips noisy timestamps, UUIDs, and hex prefixes while preserving meaningful suffixes like `resume2`.
-
-### 6. Cloud & Google Drive Sync (`src/cloud/`, `app/(tabs)/settings.tsx`)
-- **Google Sign-In (`googleAuth.ts`, `googleDriveSync.ts`)**: Sign in with Gmail via `expo-auth-session` (`drive.file` scope). Folio automatically creates and syncs a self-describing folder tree in your Drive:
-  ```text
-  Folio/
-  ├── PDF/
-  ├── Docs/
-  ├── Sheets/
-  ├── Slides/
-  ├── Notes/
-  ├── Archives/
-  ├── Images/
-  ├── Other/
-  └── .folio-manifest.json   # Pins, Collections, clean display names
-  ```
-- **Offline / SAF Sync Folder (`localFolderSync.ts`)**: Zero-OAuth 30-second setup—pick any local or cloud-synced folder (DriveSync, FolderSync, Syncthing) to mirror categories and `.folio-manifest.json`, and restore everything on a new phone in 1 tap.
 
 ---
 
@@ -103,7 +90,7 @@
 │   ├── store/                      # Zustand stores (documents, custom dialog, zero-flicker theme transition)
 │   ├── theme/                      # Pure monochrome Day/Night palette
 │   ├── viewers/                    # PDF, DOCX, PPTX, Spreadsheet, Text/Note, Image, Archive viewers
-│   └── __tests__/                  # Jest unit test suites (32 tests across 8 suites)
+│   └── __tests__/                  # Jest unit test suites (35 tests across 8 suites)
 ├── app.config.ts                   # Expo SDK 58 config (com.phoneutility.folio, EAS Updates channel: preview)
 └── eas.json                        # EAS build profiles (development, preview APK, production AAB)
 ```
@@ -149,7 +136,13 @@ Push UI/JS updates directly to installed `preview` APKs (pull via **Settings →
 npx eas-cli update --branch preview --environment preview --message "Your update summary" --non-interactive
 ```
 
-### Google Drive OAuth Setup (One-Time)
+### Google Drive OAuth Setup (Upcoming `v1.1`)
 1. Open [Google Cloud Console](https://console.cloud.google.com/) → create a project → enable **Google Drive API**.
 2. Create an **Android OAuth 2.0 Client ID** with package name `com.phoneutility.folio` and your release keystore SHA-1.
-3. Paste the Client ID into **Folio → Settings → Google Drive Sync → Drive Client ID** (or set `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID` before building), then tap **Sign in with Google**.
+3. Set `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID` before building once the `v1.1` Drive Sync UI is enabled in Settings.
+
+---
+
+## License
+
+Released under the [MIT License](./LICENSE).
