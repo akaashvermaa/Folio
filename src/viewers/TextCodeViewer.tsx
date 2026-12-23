@@ -18,6 +18,17 @@ import { ThemeColors } from '../theme/colors';
 import { cleanTitleWithoutExt } from '../services/fileCategorizer';
 import { useDocumentStore } from '../store/useDocumentStore';
 import { showDialog } from '../store/useDialogStore';
+import { updateDocumentFileMeta } from '../db/repository';
+import { isManagedAppFile } from '../services/fileScanner';
+import { saveBinaryDocument } from '../services/documentCreator';
+
+function sanitizeMarkdownHtml(rawHtml: string): string {
+  return rawHtml
+    .replace(/<(script|iframe|object|embed|form)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|iframe|object|embed|meta|link)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, '');
+}
 
 interface Props {
   document: DocumentRecord;
@@ -103,9 +114,36 @@ export function TextCodeViewer({ document, theme, darkMode, isEditing, onSaved }
       setSaving(true);
       setAutoSaveState('saving');
       try {
-        await FileSystem.writeAsStringAsync(document.uri, nextContent, {
-          encoding: FileSystem.EncodingType.UTF8,
-        });
+        if (isManagedAppFile(document.uri)) {
+          await FileSystem.writeAsStringAsync(document.uri, nextContent, {
+            encoding: FileSystem.EncodingType.UTF8,
+          });
+          await updateDocumentFileMeta(document.id, nextContent.length);
+        } else if (showAlert) {
+          const ext = document.extension || 'txt';
+          const base = (nextTitle.trim() || cleanTitleWithoutExt(document.displayName)).replace(
+            /\.[^.]+$/,
+            ''
+          );
+          const encoded = new TextEncoder().encode(nextContent);
+          const savedCopy = await saveBinaryDocument(
+            `${base}_edited.${ext}`,
+            encoded,
+            document.mimeType,
+            'Edits'
+          );
+          isDirtyRef.current = false;
+          setAutoSaveState('saved');
+          showDialog(
+            'Saved Edited Copy',
+            `Original external file was preserved. Saved "${savedCopy.displayName}" to Exports.`
+          );
+          onSaved?.();
+          return;
+        } else {
+          setAutoSaveState('idle');
+          return;
+        }
 
         const trimmedTitle = nextTitle.trim();
         const currentClean = cleanTitleWithoutExt(document.displayName);
@@ -124,6 +162,7 @@ export function TextCodeViewer({ document, theme, darkMode, isEditing, onSaved }
         }
         onSaved?.();
       } catch (err) {
+        setAutoSaveState('idle');
         if (showAlert) {
           showDialog('Save Failed', err instanceof Error ? err.message : 'Could not save file');
         }
@@ -136,9 +175,11 @@ export function TextCodeViewer({ document, theme, darkMode, isEditing, onSaved }
 
   // Debounced auto-save (~800ms after typing stops)
   useEffect(() => {
+    const contentChanged = content !== latestContentRef.current;
+    const titleChanged = title !== latestTitleRef.current;
     latestTitleRef.current = title;
     latestContentRef.current = content;
-    if (!isEditing || !loadedRef.current) return;
+    if (!isEditing || !loadedRef.current || (!contentChanged && !titleChanged)) return;
     isDirtyRef.current = true;
 
     const timer = setTimeout(() => {
@@ -148,10 +189,10 @@ export function TextCodeViewer({ document, theme, darkMode, isEditing, onSaved }
     return () => clearTimeout(timer);
   }, [title, content, isEditing, persistChanges]);
 
-  // Flush any pending unsaved edits when navigating away
+  // Flush any pending unsaved edits when navigating away (managed files only)
   useEffect(() => {
     return () => {
-      if (isDirtyRef.current && loadedRef.current) {
+      if (isDirtyRef.current && loadedRef.current && isManagedAppFile(document.uri)) {
         void FileSystem.writeAsStringAsync(document.uri, latestContentRef.current, {
           encoding: FileSystem.EncodingType.UTF8,
         }).catch(() => {});
@@ -279,8 +320,8 @@ export function TextCodeViewer({ document, theme, darkMode, isEditing, onSaved }
               darkMode ? '#000000' : '#FFFFFF'
             };color:${darkMode ? '#FFFFFF' : '#000000'};}code,pre{background:${
               darkMode ? '#171717' : '#F2F2F2'
-            };padding:2px 6px;border-radius:6px;}</style></head><body>${marked.parse(
-              content
+            };padding:2px 6px;border-radius:6px;}</style></head><body>${sanitizeMarkdownHtml(
+              String(marked.parse(content))
             )}</body></html>`,
           }}
           style={{ flex: 1, backgroundColor: theme.bg }}

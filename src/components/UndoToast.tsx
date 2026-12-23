@@ -91,7 +91,9 @@ export function UndoToast() {
             onPress={() => {
               const fn = current.onAction;
               dismiss(current.id);
-              void fn?.();
+              Promise.resolve(fn?.()).catch((err) => {
+                console.error('[Folio Toast Action]', err);
+              });
             }}
             style={[
               styles.actionBtn,

@@ -20,6 +20,7 @@ import {
   getCategoryCounts,
   getCollectionDocumentsMap,
   getCollections,
+  getDocumentById,
   getExpiredTrashedDocuments,
   getMetaValue,
   getTags,
@@ -37,6 +38,7 @@ import {
   deleteManagedFileIfOwned,
   grantAndScanAndroidFolder,
   importDocumentsViaPicker,
+  renameManagedFileIfOwned,
   runIncrementalScan,
 } from '../services/fileScanner';
 
@@ -94,7 +96,7 @@ interface DocumentStoreState {
   removeFromRecents: (id: string) => Promise<void>;
   clearAllRecents: () => Promise<void>;
   clearExportsView: () => Promise<void>;
-  renameDoc: (id: string, newName: string) => Promise<void>;
+  renameDoc: (id: string, newName: string) => Promise<DocumentRecord | null>;
   deleteDoc: (id: string) => Promise<void>;
   deleteDocs: (ids: string[]) => Promise<void>;
   restoreDocs: (ids: string[]) => Promise<void>;
@@ -110,6 +112,8 @@ interface DocumentStoreState {
   unassignDocFromCollection: (documentId: string, collectionId: string) => Promise<void>;
   addTag: (name: string, color?: string) => Promise<TagRecord>;
 }
+
+let visibleRefreshSeq = 0;
 
 export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
   documents: [],
@@ -149,12 +153,17 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
   hydrate: async () => {
     set({ isLoading: true });
     try {
-      const [savedDays, savedQuality, savedPinnedTools, savedIgnoredDups] = await Promise.all([
-        getMetaValue('recents_window_days'),
-        getMetaValue('pdf_quality'),
-        getMetaValue('pinned_tool_ids'),
-        getMetaValue('ignored_duplicate_ids'),
-      ]);
+      const [savedDays, savedQuality, savedPinnedTools, savedIgnoredDups, savedDarkMode] =
+        await Promise.all([
+          getMetaValue('recents_window_days'),
+          getMetaValue('pdf_quality'),
+          getMetaValue('pinned_tool_ids'),
+          getMetaValue('ignored_duplicate_ids'),
+          getMetaValue('dark_mode'),
+        ]);
+      if (savedDarkMode === '0' || savedDarkMode === '1') {
+        set({ darkMode: savedDarkMode === '1' });
+      }
       const parsedDays = Number(savedDays);
       if (parsedDays === 3 || parsedDays === 7 || parsedDays === 14 || parsedDays === 30) {
         set({ recentsWindowDays: parsedDays });
@@ -186,6 +195,8 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
       }
       await runIncrementalScan();
       await get().refreshDocuments();
+    } catch (err) {
+      console.error('[Folio Hydrate]', err);
     } finally {
       set({ isLoading: false });
     }
@@ -214,7 +225,13 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
       tags,
     ] = await Promise.all([
       searchQuery.trim()
-        ? searchDocuments(searchQuery, effectiveCategory)
+        ? searchDocuments(searchQuery, {
+            category: effectiveCategory,
+            favoritesOnly,
+            collectionId: activeCollectionId ?? undefined,
+            tagId: activeTagId ?? undefined,
+            sortBy,
+          })
         : getAllDocuments({
             category: effectiveCategory,
             favoritesOnly,
@@ -257,6 +274,7 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
 
   // Fast 1-query refresh used when typing in Search or switching Categories (eliminates 8-query lag)
   refreshVisibleListOnly: async () => {
+    const seq = ++visibleRefreshSeq;
     const {
       activeCategory,
       searchQuery,
@@ -266,23 +284,31 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
       activeTagId,
     } = get();
 
-    const effectiveCategory = activeCategory === 'edits' ? 'all' : activeCategory;
-    const docs = searchQuery.trim()
-      ? await searchDocuments(searchQuery, effectiveCategory)
-      : await getAllDocuments({
-          category: effectiveCategory,
-          favoritesOnly,
-          collectionId: activeCollectionId ?? undefined,
-          tagId: activeTagId ?? undefined,
-          sortBy,
-        });
+    try {
+      const effectiveCategory = activeCategory === 'edits' ? 'all' : activeCategory;
+      const queryOpts = {
+        category: effectiveCategory,
+        favoritesOnly,
+        collectionId: activeCollectionId ?? undefined,
+        tagId: activeTagId ?? undefined,
+        sortBy,
+      };
+      const docs = searchQuery.trim()
+        ? await searchDocuments(searchQuery, queryOpts)
+        : await getAllDocuments(queryOpts);
 
-    const filteredDocs =
-      activeCategory === 'edits'
-        ? docs.filter((d) => d.sourceFolder === 'Edits' || d.sourceFolder === 'Created')
-        : docs;
+      // Ignore stale responses if a newer query has already been dispatched
+      if (seq !== visibleRefreshSeq) return;
 
-    set({ documents: filteredDocs });
+      const filteredDocs =
+        activeCategory === 'edits'
+          ? docs.filter((d) => d.sourceFolder === 'Edits' || d.sourceFolder === 'Created')
+          : docs;
+
+      set({ documents: filteredDocs });
+    } catch (err) {
+      console.error('[Folio Query]', err);
+    }
   },
 
   setCategory: (category) => {
@@ -315,7 +341,11 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
     void get().refreshVisibleListOnly();
   },
 
-  toggleDarkMode: () => set((s) => ({ darkMode: !s.darkMode })),
+  toggleDarkMode: () => {
+    const next = !get().darkMode;
+    set({ darkMode: next });
+    void setMetaValue('dark_mode', next ? '1' : '0').catch(() => {});
+  },
 
   setRecentsWindowDays: async (days) => {
     set({ recentsWindowDays: days });
@@ -388,8 +418,18 @@ export const useDocumentStore = create<DocumentStoreState>((set, get) => ({
   },
 
   renameDoc: async (id, newName) => {
-    await renameDocumentRecord(id, newName);
+    const existing = await getDocumentById(id);
+    const nextUri = existing
+      ? await renameManagedFileIfOwned(existing.uri, newName)
+      : undefined;
+    const updated = await renameDocumentRecord(
+      id,
+      newName,
+      nextUri && existing && nextUri !== existing.uri ? nextUri : undefined
+    );
     await get().refreshDocuments();
+    showToast(`Renamed to ${newName}`);
+    return updated;
   },
 
   deleteDoc: async (id) => {

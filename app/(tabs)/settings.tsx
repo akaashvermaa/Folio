@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import * as Updates from 'expo-updates';
 import {
   ChevronRight,
@@ -50,9 +50,11 @@ export default function SettingsScreen() {
     setLibraryStats(lib);
   }, []);
 
-  useEffect(() => {
-    void refreshStats();
-  }, [refreshStats]);
+  useFocusEffect(
+    useCallback(() => {
+      void refreshStats();
+    }, [refreshStats])
+  );
 
   const handleScanAllDevice = async () => {
     setScanningAll(true);
@@ -84,9 +86,13 @@ export default function SettingsScreen() {
           .join('\n');
         const summary =
           res.added > 0
-            ? `Synced ${res.added} ${res.added === 1 ? 'file' : 'files'} in ${secs}s.${
-                folderLines ? `\n\n${folderLines}` : ''
-              }`
+            ? `Added ${res.added} new ${res.added === 1 ? 'file' : 'files'}${
+                res.updated > 0 ? ` (${res.updated} updated)` : ''
+              } in ${secs}s.${folderLines ? `\n\n${folderLines}` : ''}`
+            : res.updated > 0
+            ? `Updated ${res.updated} modified ${
+                res.updated === 1 ? 'file' : 'files'
+              } in ${secs}s.`
             : `Your library is up to date (${secs}s).`;
         showDialog('Device Scan Complete', summary);
       }
@@ -128,7 +134,16 @@ export default function SettingsScreen() {
           { text: 'Later', style: 'cancel' },
           {
             text: 'Restart & Update',
-            onPress: () => void Updates.reloadAsync(),
+            onPress: async () => {
+              try {
+                await Updates.reloadAsync();
+              } catch (err) {
+                showDialog(
+                  'Restart Failed',
+                  err instanceof Error ? err.message : 'Please close and reopen Folio to apply the update.'
+                );
+              }
+            },
           },
         ]
       );

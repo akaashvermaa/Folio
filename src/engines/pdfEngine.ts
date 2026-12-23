@@ -25,8 +25,24 @@ export interface PdfMetadata {
 }
 
 /**
- * Inspects a PDF binary offline without crashing on malformed inputs.
+ * Loads a PDF for editing/modification and throws a clear error if it is password-protected,
+ * preventing silent blank/corrupted output from pdf-lib's ignoreEncryption mode.
  */
+async function loadEditablePdf(bytes: Uint8Array): Promise<PDFDocument> {
+  try {
+    const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+    if (doc.isEncrypted) {
+      throw new Error('This PDF is password-protected and cannot be modified offline.');
+    }
+    return doc;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('encrypt') || msg.toLowerCase().includes('password')) {
+      throw new Error('This PDF is password-protected and cannot be modified offline.');
+    }
+    throw err;
+  }
+}
 export async function inspectPdfBytes(bytes: Uint8Array): Promise<PdfMetadata> {
   try {
     const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
@@ -142,7 +158,7 @@ export async function mergePdfSequential(
   const merged = await PDFDocument.create();
   for (const loadBytes of loaders) {
     const bytes = await loadBytes();
-    const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const src = await loadEditablePdf(bytes);
     const copiedPages = await merged.copyPages(src, src.getPageIndices());
     for (const page of copiedPages) {
       merged.addPage(page);
@@ -168,7 +184,7 @@ export async function extractPdfPages(
   bytes: Uint8Array,
   oneBasedPages: number[]
 ): Promise<Uint8Array> {
-  const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const src = await loadEditablePdf(bytes);
   const total = src.getPageCount();
   const zeroBased = oneBasedPages
     .map((p) => p - 1)
@@ -192,7 +208,7 @@ export async function annotatePdfPage(
   oneBasedPage: number,
   noteText: string
 ): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const doc = await loadEditablePdf(bytes);
   const pageIdx = Math.max(0, Math.min(doc.getPageCount() - 1, oneBasedPage - 1));
   const page = doc.getPage(pageIdx);
   const font = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -209,7 +225,8 @@ export async function annotatePdfPage(
     borderWidth: 1,
   });
 
-  page.drawText(`Note: ${noteText.slice(0, 90)}`, {
+  const safeNote = sanitizeForWinAnsi(noteText).slice(0, 90);
+  page.drawText(`Note: ${safeNote}`, {
     x: 34,
     y: 38,
     size: 11,
@@ -235,7 +252,7 @@ export async function reorderPdfPages(
  * and packing objects into compressed object streams.
  */
 export async function compressPdfBytes(bytes: Uint8Array): Promise<Uint8Array> {
-  const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const src = await loadEditablePdf(bytes);
   const out = await PDFDocument.create();
   const pages = await out.copyPages(src, src.getPageIndices());
   for (const p of pages) out.addPage(p);
@@ -292,7 +309,7 @@ export async function rotatePdfPages(
   bytes: Uint8Array,
   angle: 90 | 180 | 270 = 90
 ): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const doc = await loadEditablePdf(bytes);
   for (const page of doc.getPages()) {
     const current = page.getRotation().angle;
     page.setRotation(degrees((current + angle) % 360));
@@ -309,7 +326,7 @@ export async function watermarkPdfBytes(
   watermarkText: string,
   addPageNumbers = true
 ): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const doc = await loadEditablePdf(bytes);
   const font = await doc.embedFont(StandardFonts.HelveticaBold);
   const pages = doc.getPages();
   const total = pages.length;

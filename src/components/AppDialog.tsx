@@ -82,7 +82,9 @@ export function AppDialog() {
                   scaleTo={0.95}
                   onPress={() => {
                     hide();
-                    btn.onPress?.();
+                    Promise.resolve(btn.onPress?.()).catch((err) => {
+                      console.error('[Folio Dialog Action]', err);
+                    });
                   }}
                   style={[
                     styles.btn,

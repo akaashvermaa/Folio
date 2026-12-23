@@ -70,6 +70,17 @@ export default function PdfOrganizerScreen() {
         const record = await getDocumentById(id);
         if (!mounted || !record) return;
         setDoc(record);
+        const MAX_ORGANIZER_BYTES = 35 * 1024 * 1024;
+        if (record.sizeBytes > MAX_ORGANIZER_BYTES) {
+          showDialog(
+            'PDF Too Large',
+            `PDF Organizer supports files up to 35 MB to keep memory safe (this file is ${(
+              record.sizeBytes /
+              (1024 * 1024)
+            ).toFixed(1)} MB).`
+          );
+          return;
+        }
         const b64 = await readBase64Safely(record.uri);
         if (mounted) setPdfBase64(b64);
       } catch (err) {
@@ -329,7 +340,7 @@ export default function PdfOrganizerScreen() {
             data: bytes,
             disableWorker: true,
             useSystemFonts: true,
-            isEvalSupported: true
+            isEvalSupported: false
           }).promise;
 
           var total = pdf.numPages;
@@ -341,10 +352,13 @@ export default function PdfOrganizerScreen() {
           renderGrid();
           syncToRN();
 
-          // Render thumbnails serially so pdf.js never collides on fonts
+          // Render thumbnails serially and match by origPage so reordering/deleting mid-render is safe
           var offCanvas = document.createElement('canvas');
           for (var i = 0; i < total; i++) {
-            var page = await pdf.getPage(i + 1);
+            var pageNum = i + 1;
+            var targetItem = state.items.find(function(it) { return it.origPage === pageNum; });
+            if (!targetItem) continue;
+            var page = await pdf.getPage(pageNum);
             var vp1 = page.getViewport({ scale: 1 });
             var scale = 260 / vp1.width;
             var vp = page.getViewport({ scale: scale });
@@ -354,9 +368,15 @@ export default function PdfOrganizerScreen() {
             ctx.fillStyle = '#FFFFFF';
             ctx.fillRect(0, 0, offCanvas.width, offCanvas.height);
             await page.render({ canvasContext: ctx, viewport: vp, intent: 'display' }).promise;
-            state.items[i].dataUrl = offCanvas.toDataURL('image/jpeg', 0.72);
-            renderGrid();
+            var liveItem = state.items.find(function(it) { return it.origPage === pageNum; });
+            if (liveItem) {
+              liveItem.dataUrl = offCanvas.toDataURL('image/jpeg', 0.72);
+            }
+            if ((i + 1) % 4 === 0 || i === total - 1) {
+              renderGrid();
+            }
           }
+          renderGrid();
           offCanvas.width = 0;
           offCanvas.height = 0;
         } catch (err) {
@@ -382,9 +402,9 @@ export default function PdfOrganizerScreen() {
       const outBytes = await extractPdfPages(bytes, pagesToSave);
 
       await ensureAppDirectories();
-      const base = cleanTitleWithoutExt(doc.displayName);
+      const base = cleanTitleWithoutExt(doc.displayName).replace(/[/\\:*?"<>|#%]/g, '_');
       const fileName = `${base}_${suffix}.pdf`;
-      const destUri = `${APP_DIRS.created}${Date.now()}_${fileName}`;
+      const destUri = `${APP_DIRS.created}${Date.now()}_${encodeURIComponent(fileName)}`;
       await writeUint8ArrayToFile(destUri, outBytes);
 
       const meta = categorizeFile(fileName);

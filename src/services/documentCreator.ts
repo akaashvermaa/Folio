@@ -17,13 +17,13 @@ export async function createNewNote(
   await ensureAppDirectories();
 
   const cleanBase = (rawTitle.trim() || `Note_${Date.now()}`).replace(
-    /[/\\:*?"<>|]/g,
+    /[/\\:*?"<>|#%]/g,
     '_'
   );
   const fileName = cleanBase.toLowerCase().endsWith(`.${kind}`)
     ? cleanBase
     : `${cleanBase}.${kind}`;
-  const uri = `${APP_DIRS.created}${Date.now()}_${fileName}`;
+  const uri = `${APP_DIRS.created}${Date.now()}_${encodeURIComponent(fileName)}`;
 
   const initialContent = '';
 
@@ -108,8 +108,8 @@ export async function saveBinaryDocument(
   sourceFolder: 'Edits' | 'Created' = 'Edits'
 ): Promise<DocumentRecord> {
   await ensureAppDirectories();
-  const safeName = rawFileName.replace(/[/\\:*?"<>|]/g, '_');
-  const uri = `${APP_DIRS.created}${Date.now()}_${safeName}`;
+  const safeName = rawFileName.replace(/[/\\:*?"<>|#%]/g, '_');
+  const uri = `${APP_DIRS.created}${Date.now()}_${encodeURIComponent(safeName)}`;
   await FileSystem.writeAsStringAsync(uri, uint8ArrayToBase64(bytes), {
     encoding: FileSystem.EncodingType.Base64,
   });

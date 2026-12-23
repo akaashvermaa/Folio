@@ -8,8 +8,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import * as Sharing from 'expo-sharing';
-import { ArrowLeft, Download, Edit3, Eye, Pencil, Share2, Star } from 'lucide-react-native';
+import { ArrowLeft, Download, Edit3, Eye, Pencil, Share2, Star, X } from 'lucide-react-native';
 import { DocumentRecord } from '../../src/types/document';
 import { getDocumentById, markDocumentOpened } from '../../src/db/repository';
 import {
@@ -17,7 +16,7 @@ import {
   cleanDisplayName,
   cleanTitleWithoutExt,
 } from '../../src/services/fileCategorizer';
-import { exportDocumentToDevice } from '../../src/services/fileExporter';
+import { exportDocumentToDevice, shareDocumentSafely } from '../../src/services/fileExporter';
 import { useDocumentStore } from '../../src/store/useDocumentStore';
 import { showDialog } from '../../src/store/useDialogStore';
 import { getTheme } from '../../src/theme/colors';
@@ -48,7 +47,11 @@ const ImageViewer = lazy(() =>
 );
 
 export default function UniversalViewerScreen() {
-  const { id, mode } = useLocalSearchParams<{ id: string; mode?: string }>();
+  const { id, mode, source } = useLocalSearchParams<{
+    id: string;
+    mode?: string;
+    source?: string;
+  }>();
   const router = useRouter();
   const darkMode = useDocumentStore((s) => s.darkMode);
   const toggleDocFavorite = useDocumentStore((s) => s.toggleDocFavorite);
@@ -61,6 +64,11 @@ export default function UniversalViewerScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(mode === 'edit');
   const [renameOpen, setRenameOpen] = useState(false);
+  const [showExternalRenameBar, setShowExternalRenameBar] = useState(source === 'external');
+
+  useEffect(() => {
+    setShowExternalRenameBar(source === 'external');
+  }, [id, source]);
 
   const loadDoc = async () => {
     if (!id) return;
@@ -171,12 +179,26 @@ export default function UniversalViewerScreen() {
       default:
         return (
           <View style={styles.center}>
-            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>
-              Unsupported extension (.{doc.extension})
+            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16, textAlign: 'center' }}>
+              .{doc.extension.toUpperCase()} cannot be previewed offline
+            </Text>
+            <Text style={{ color: theme.textMuted, fontSize: 13, textAlign: 'center', maxWidth: 280 }}>
+              {['doc', 'ppt', 'odt', 'odp'].includes(doc.extension.toLowerCase())
+                ? 'Legacy Office and OpenDocument formats require an external viewer. You can still rename, organize, or open it externally.'
+                : 'You can still rename, organize, or open this file in another app.'}
             </Text>
             <TouchableOpacity
               style={[styles.backPill, { backgroundColor: theme.accent }]}
-              onPress={() => void Sharing.shareAsync(doc.uri)}
+              onPress={async () => {
+                try {
+                  await shareDocumentSafely(doc);
+                } catch (err) {
+                  showDialog(
+                    'Share Failed',
+                    err instanceof Error ? err.message : 'Unable to share file'
+                  );
+                }
+              }}
             >
               <Text style={{ color: theme.accentText, fontWeight: '700' }}>
                 Open With External App
@@ -206,7 +228,7 @@ export default function UniversalViewerScreen() {
             <Pencil size={12} color={theme.textMuted} />
           </View>
           <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-            .{doc.extension.toUpperCase()} • {doc.sourceFolder}
+            .{doc.extension.toUpperCase()} • {doc.sourceFolder} • Tap to rename
           </Text>
         </TouchableOpacity>
         {capabilities.canEdit && (
@@ -264,10 +286,54 @@ export default function UniversalViewerScreen() {
         >
           <Download size={18} color={theme.textMuted} />
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => void Sharing.shareAsync(doc.uri)} style={styles.iconBtn}>
+        <TouchableOpacity
+          onPress={async () => {
+            try {
+              await shareDocumentSafely(doc);
+            } catch (err) {
+              showDialog(
+                'Share Failed',
+                err instanceof Error ? err.message : 'Unable to share file'
+              );
+            }
+          }}
+          style={styles.iconBtn}
+        >
           <Share2 size={18} color={theme.textMuted} />
         </TouchableOpacity>
       </View>
+
+      {showExternalRenameBar && (
+        <View
+          style={[
+            styles.externalBar,
+            { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+          ]}
+        >
+          <View style={styles.externalBarLeft}>
+            <Pencil size={13} color={theme.textMuted} />
+            <Text numberOfLines={1} style={[styles.externalBarText, { color: theme.text }]}>
+              Opened from {doc.sourceFolder === 'Device' ? 'External App' : doc.sourceFolder}
+            </Text>
+          </View>
+          <View style={styles.externalBarActions}>
+            <TouchableOpacity
+              onPress={() => setRenameOpen(true)}
+              activeOpacity={0.8}
+              style={[styles.renamePill, { backgroundColor: theme.accent }]}
+            >
+              <Text style={[styles.renamePillText, { color: theme.accentText }]}>Rename</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setShowExternalRenameBar(false)}
+              hitSlop={8}
+              style={styles.dismissBtn}
+            >
+              <X size={15} color={theme.textMuted} />
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       <ViewerErrorBoundary documentName={doc.displayName}>
         <Suspense
@@ -289,8 +355,11 @@ export default function UniversalViewerScreen() {
         theme={theme}
         onClose={() => setRenameOpen(false)}
         onSave={async (finalName) => {
-          await renameDoc(doc.id, finalName);
-          setDoc((prev) => (prev ? { ...prev, displayName: finalName } : prev));
+          const updated = await renameDoc(doc.id, finalName);
+          setDoc((prev) =>
+            updated ?? (prev ? { ...prev, displayName: finalName } : prev)
+          );
+          setShowExternalRenameBar(false);
           setRenameOpen(false);
         }}
       />
@@ -324,5 +393,42 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
     marginTop: 10,
+  },
+  externalBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    gap: 10,
+  },
+  externalBarLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+  },
+  externalBarText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  externalBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  renamePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  renamePillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  dismissBtn: {
+    padding: 4,
   },
 });

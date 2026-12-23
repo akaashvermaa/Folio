@@ -17,8 +17,11 @@ import { annotatePdfPage } from '../engines/pdfEngine';
 import {
   normalizeLocalFileUri,
   readFileAsUint8Array,
+  saveBinaryDocument,
   writeUint8ArrayToFile,
 } from '../services/documentCreator';
+import { isManagedAppFile } from '../services/fileScanner';
+import { updateDocumentFileMeta } from '../db/repository';
 import { uint8ArrayToBase64 } from '../utils/base64';
 import { PDFJS_SCRIPT, PDFJS_WORKER_SCRIPT } from './pdfjsInline';
 import { PDFJS_STANDARD_FONTS } from './pdfjsStandardFonts';
@@ -222,6 +225,14 @@ export function PdfViewer({ document, theme, isEditing, onSaved }: Props) {
 
       window.renderPdfBase64 = async function(b64, maxDpr) {
         try {
+          if (window.__folioObserver) {
+            window.__folioObserver.disconnect();
+            window.__folioObserver = null;
+          }
+          if (window.__folioScrollHandler) {
+            window.removeEventListener('scroll', window.__folioScrollHandler);
+            window.__folioScrollHandler = null;
+          }
           pagesEl.innerHTML = '';
           statusEl.style.display = 'block';
           statusEl.textContent = 'Rendering…';
@@ -234,7 +245,7 @@ export function PdfViewer({ document, theme, isEditing, onSaved }: Props) {
             useSystemFonts: true,
             disableFontFace: false,
             fontExtraProperties: true,
-            isEvalSupported: true
+            isEvalSupported: false
           });
           var pdf = await loadingTask.promise;
           var total = pdf.numPages;
@@ -327,13 +338,14 @@ export function PdfViewer({ document, theme, isEditing, onSaved }: Props) {
             }, { rootMargin: '600px 0px' });
 
             wraps.forEach(function(w) { observer.observe(w); });
+            window.__folioObserver = observer;
           } else {
             for (var k = 0; k < Math.min(total, 15); k++) {
               enqueuePageRender(wraps[k], k + 1);
             }
           }
 
-          window.addEventListener('scroll', function() {
+          window.__folioScrollHandler = function() {
             var mid = window.innerHeight * 0.4;
             for (var i = 0; i < wraps.length; i++) {
               var rect = wraps[i].getBoundingClientRect();
@@ -342,7 +354,8 @@ export function PdfViewer({ document, theme, isEditing, onSaved }: Props) {
                 break;
               }
             }
-          }, { passive: true });
+          };
+          window.addEventListener('scroll', window.__folioScrollHandler, { passive: true });
         } catch (err) {
           statusEl.style.display = 'block';
           statusEl.textContent = 'Unable to render PDF: ' + (err && err.message ? err.message : String(err));
@@ -368,9 +381,25 @@ export function PdfViewer({ document, theme, isEditing, onSaved }: Props) {
       const bytes = await readFileAsUint8Array(document.uri);
       const pageNum = Math.max(1, parseInt(pageSpec, 10) || 1);
       const updated = await annotatePdfPage(bytes, pageNum, noteText.trim());
-      await writeUint8ArrayToFile(document.uri, updated);
-      setNoteText('');
-      await loadPdf(true);
+      if (isManagedAppFile(document.uri)) {
+        await writeUint8ArrayToFile(document.uri, updated);
+        await updateDocumentFileMeta(document.id, updated.length);
+        setNoteText('');
+        await loadPdf(true);
+      } else {
+        const base = document.displayName.replace(/\.[^.]+$/, '');
+        const savedCopy = await saveBinaryDocument(
+          `${base}_annotated.pdf`,
+          updated,
+          'application/pdf',
+          'Edits'
+        );
+        setNoteText('');
+        showDialog(
+          'Saved Annotated Copy',
+          `Original external file was preserved. Saved "${savedCopy.displayName}" to Exports.`
+        );
+      }
       onSaved?.();
     } catch (err) {
       showDialog('Error', err instanceof Error ? err.message : 'Annotation failed');

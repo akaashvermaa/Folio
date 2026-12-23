@@ -73,6 +73,13 @@ async function copyContentUriToManagedFile(
     errors.push(`fetch: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // Clean up any 0-byte orphan temp file before failing
+  try {
+    await FileSystem.deleteAsync(destUri, { idempotent: true });
+  } catch {
+    // Ignore cleanup error
+  }
+
   throw new Error(
     `Unable to read shared file from source app (${errors.join(' | ') || 'empty stream'}).`
   );
@@ -121,10 +128,14 @@ export async function handleIncomingFileUrl(url: string): Promise<DocumentRecord
         safeName = `${niceBase}.${detected.extension}`;
         detectedMime = detected.mimeType;
 
-        // Move to a properly extensioned filename inside imports/
+        // Move if already in imports/, otherwise copy so we never remove an external device file
         const renamedDiskName = safeName.replace(/[^a-zA-Z0-9._-]/g, '_');
         const renamedUri = `${APP_DIRS.imports}${Date.now()}_${renamedDiskName}`;
-        await FileSystem.moveAsync({ from: managedUri, to: renamedUri });
+        if (managedUri.startsWith(APP_DIRS.imports)) {
+          await FileSystem.moveAsync({ from: managedUri, to: renamedUri });
+        } else {
+          await FileSystem.copyAsync({ from: managedUri, to: renamedUri });
+        }
         managedUri = renamedUri;
         meta = categorizeFile(safeName, detectedMime);
       }

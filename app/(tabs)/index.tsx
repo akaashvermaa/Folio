@@ -57,6 +57,7 @@ import { CategoryDrawer } from '../../src/components/CategoryDrawer';
 import { EclipseToggle } from '../../src/components/EclipseToggle';
 import { FileTypeIcon } from '../../src/components/FileTypeIcon';
 import { RenameModal } from '../../src/components/RenameModal';
+import { shareDocumentSafely } from '../../src/services/fileExporter';
 import { SwipeableDocRow } from '../../src/components/SwipeableDocRow';
 import { ALL_TOOLS_META, ToolId } from '../../src/constants/toolsCatalog';
 import {
@@ -457,6 +458,7 @@ export default function CommandCentreScreen() {
     const isSelected = selectedIds.includes(item.id);
     return (
       <SwipeableDocRow
+        itemKey={item.id}
         theme={theme}
         isPinned={item.isFavorite}
         disabled={selectionMode}
@@ -539,7 +541,16 @@ export default function CommandCentreScreen() {
                 </AnimatedPopIcon>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => void Sharing.shareAsync(item.uri)}
+                onPress={async () => {
+                  try {
+                    await shareDocumentSafely(item);
+                  } catch (err) {
+                    showDialog(
+                      'Share Failed',
+                      err instanceof Error ? err.message : 'Unable to share file'
+                    );
+                  }
+                }}
                 hitSlop={6}
                 style={styles.iconBtn}
               >
@@ -1264,11 +1275,22 @@ export default function CommandCentreScreen() {
                 onPress={async () => {
                   const trimmed = newFolderDraft.trim();
                   if (!trimmed) return;
-                  const created = await addCollection(trimmed);
-                  await batchAssignToCollection(selectedIds, created.id);
-                  setNewFolderDraft('');
-                  setFolderPickerOpen(false);
-                  setSelectedIds([]);
+                  try {
+                    const created = await addCollection(trimmed);
+                    await batchAssignToCollection(selectedIds, created.id);
+                    setNewFolderDraft('');
+                    setFolderPickerOpen(false);
+                    setSelectedIds([]);
+                  } catch (err) {
+                    showDialog(
+                      'Could Not Create Folder',
+                      err instanceof Error && err.message.includes('UNIQUE')
+                        ? `A folder named "${trimmed}" already exists.`
+                        : err instanceof Error
+                        ? err.message
+                        : 'Unable to create folder.'
+                    );
+                  }
                 }}
                 style={[
                   styles.newFolderBtn,

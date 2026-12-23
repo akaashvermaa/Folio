@@ -8,6 +8,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   version: '1.0.0',
   orientation: 'default',
   icon: './assets/icon.png',
+  backgroundColor: '#000000',
   scheme: 'folio',
   userInterfaceStyle: 'automatic',
   ios: {
@@ -21,6 +22,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     package: 'com.phoneutility.folio',
+    versionCode: 2,
     adaptiveIcon: {
       foregroundImage: './assets/icon.png',
       backgroundColor: '#000000',

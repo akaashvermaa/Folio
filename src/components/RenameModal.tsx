@@ -44,7 +44,7 @@ export function RenameModal({
   }, [visible, initialName]);
 
   const handleSubmit = () => {
-    const trimmed = draft.trim();
+    const trimmed = draft.trim().replace(/[/\\:*?"<>|]/g, '_');
     if (!trimmed) return;
     const ext = extension ? `.${extension.replace(/^\./, '')}` : '';
     const finalName =
@@ -53,6 +53,8 @@ export function RenameModal({
         : trimmed;
     void onSave(finalName);
   };
+
+  const cleanExt = extension ? `.${extension.replace(/^\./, '').toLowerCase()}` : '';
 
   return (
     <Modal
@@ -77,24 +79,32 @@ export function RenameModal({
             </TouchableOpacity>
           </View>
 
-          <TextInput
-            value={draft}
-            onChangeText={setDraft}
-            onSubmitEditing={handleSubmit}
-            autoFocus
-            selectTextOnFocus
-            returnKeyType="done"
-            placeholder="Enter file name…"
-            placeholderTextColor={theme.textMuted}
+          <View
             style={[
-              styles.input,
+              styles.inputRow,
               {
-                color: theme.text,
                 backgroundColor: theme.surfaceAlt,
                 borderColor: theme.border,
               },
             ]}
-          />
+          >
+            <TextInput
+              value={draft}
+              onChangeText={setDraft}
+              onSubmitEditing={handleSubmit}
+              autoFocus
+              selectTextOnFocus
+              returnKeyType="done"
+              placeholder="Enter file name…"
+              placeholderTextColor={theme.textMuted}
+              style={[styles.input, { color: theme.text }]}
+            />
+            {Boolean(cleanExt) && (
+              <Text style={[styles.extBadge, { color: theme.textMuted }]}>
+                {cleanExt}
+              </Text>
+            )}
+          </View>
 
           <View style={styles.btnRow}>
             <SpringPressable
@@ -148,12 +158,23 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '800',
   },
-  input: {
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     height: 44,
     borderRadius: 10,
     borderWidth: 1,
     paddingHorizontal: 13,
+    gap: 8,
+  },
+  input: {
+    flex: 1,
+    height: 44,
     fontSize: 15,
+  },
+  extBadge: {
+    fontSize: 13,
+    fontWeight: '700',
   },
   btnRow: {
     flexDirection: 'row',

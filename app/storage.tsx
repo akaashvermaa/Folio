@@ -137,9 +137,20 @@ export default function StorageScreen() {
     }
   }, [allDocuments, analysis.unhashedCollisionCount, deepScanning, refreshDocuments]);
 
-  // Automatically run lightweight collision hashing once when opening Duplicates tab
+  const autoScannedRef = React.useRef(false);
+
+  // Automatically run lightweight collision hashing at most once per visit to Duplicates tab
   useEffect(() => {
-    if (activeTab === 'duplicates' && analysis.unhashedCollisionCount > 0 && !deepScanning) {
+    if (activeTab !== 'duplicates') {
+      autoScannedRef.current = false;
+      return;
+    }
+    if (
+      !autoScannedRef.current &&
+      analysis.unhashedCollisionCount > 0 &&
+      !deepScanning
+    ) {
+      autoScannedRef.current = true;
       void runDeepHashScan();
     }
   }, [activeTab, analysis.unhashedCollisionCount, deepScanning, runDeepHashScan]);
@@ -198,6 +209,16 @@ export default function StorageScreen() {
 
   const handleQuickCompress = async (doc: DocumentRecord) => {
     if (compressingId) return;
+    const MAX_COMPRESS_BYTES = 35 * 1024 * 1024;
+    if (doc.sizeBytes > MAX_COMPRESS_BYTES) {
+      showDialog(
+        'File Too Large',
+        `On-device compression supports files up to 35 MB to keep memory safe (this file is ${formatFileSize(
+          doc.sizeBytes
+        )}).`
+      );
+      return;
+    }
     setCompressingId(doc.id);
     try {
       const { readFileAsUint8Array, saveBinaryDocument } = await import(
@@ -670,6 +691,8 @@ export default function StorageScreen() {
                       </View>
                       <TouchableOpacity
                         onPress={() => {
+                          const groupIds = new Set(group.files.map((f) => f.id));
+                          setSelectedIds((prev) => prev.filter((id) => !groupIds.has(id)));
                           void ignoreDuplicateGroup(group.id);
                           showToast('Ignored group (kept both files)');
                         }}

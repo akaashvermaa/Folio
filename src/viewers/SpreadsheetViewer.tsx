@@ -25,8 +25,11 @@ import {
 } from '../engines/spreadsheetEngine';
 import {
   readFileAsUint8Array,
+  saveBinaryDocument,
   writeUint8ArrayToFile,
 } from '../services/documentCreator';
+import { isManagedAppFile } from '../services/fileScanner';
+import { updateDocumentFileMeta } from '../db/repository';
 import { showDialog } from '../store/useDialogStore';
 
 interface Props {
@@ -284,19 +287,79 @@ export function SpreadsheetViewer({ document, theme, isEditing, onSaved }: Props
 
   const handleSave = async () => {
     if (!workbook || !activeSheet) return;
+    const ext = document.extension.toLowerCase();
+
+    // Prevent truncating large streamed CSVs before 100% of rows are loaded
+    if ((ext === 'csv' || ext === 'tsv') && csvTotalBytes > 0 && csvLoadedBytes < csvTotalBytes) {
+      showDialog(
+        'Load Full File First',
+        'This large CSV is only partially loaded. Scroll to load all rows before saving so no data is truncated.'
+      );
+      return;
+    }
+
+    // Commit any active formula-bar edit before serializing
+    let workbookToSave = workbook;
+    if (selectedCell) {
+      const nextSheets = workbook.sheets.map((s, idx) => {
+        if (idx !== activeSheetIdx) return s;
+        const nextRows = s.rows.map((r) => [...r]);
+        while (nextRows.length <= selectedCell.row) nextRows.push([]);
+        while (nextRows[selectedCell.row].length <= selectedCell.col) {
+          nextRows[selectedCell.row].push('');
+        }
+        nextRows[selectedCell.row][selectedCell.col] = cellDraft;
+        return { ...s, rows: nextRows };
+      });
+      workbookToSave = { ...workbook, sheets: nextSheets };
+      setWorkbook(workbookToSave);
+    }
+    const sheetToSave = workbookToSave.sheets[activeSheetIdx] ?? activeSheet;
+
     setSaving(true);
     try {
-      const ext = document.extension.toLowerCase();
       if (ext === 'csv' || ext === 'tsv') {
-        const text = serializeToCsv(activeSheet.rows, ext === 'tsv' ? '\t' : ',');
-        await FileSystem.writeAsStringAsync(document.uri, text, {
-          encoding: FileSystem.EncodingType.UTF8,
-        });
+        const text = serializeToCsv(sheetToSave.rows, ext === 'tsv' ? '\t' : ',');
+        if (isManagedAppFile(document.uri)) {
+          await FileSystem.writeAsStringAsync(document.uri, text, {
+            encoding: FileSystem.EncodingType.UTF8,
+          });
+          await updateDocumentFileMeta(document.id, text.length);
+          showDialog('Saved', `${document.displayName} saved offline.`);
+        } else {
+          const base = document.displayName.replace(/\.[^.]+$/, '');
+          const encoded = new TextEncoder().encode(text);
+          const savedCopy = await saveBinaryDocument(
+            `${base}_edited.${ext}`,
+            encoded,
+            document.mimeType,
+            'Edits'
+          );
+          showDialog(
+            'Saved Edited Copy',
+            `Original external file was preserved. Saved "${savedCopy.displayName}" to Exports.`
+          );
+        }
       } else {
-        const bytes = serializeToXlsxBytes(workbook);
-        await writeUint8ArrayToFile(document.uri, bytes);
+        const bytes = serializeToXlsxBytes(workbookToSave);
+        if (isManagedAppFile(document.uri)) {
+          await writeUint8ArrayToFile(document.uri, bytes);
+          await updateDocumentFileMeta(document.id, bytes.length);
+          showDialog('Saved', `${document.displayName} saved offline.`);
+        } else {
+          const base = document.displayName.replace(/\.[^.]+$/, '');
+          const savedCopy = await saveBinaryDocument(
+            `${base}_edited.xlsx`,
+            bytes,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Edits'
+          );
+          showDialog(
+            'Saved Edited Copy',
+            `Original external file was preserved. Saved "${savedCopy.displayName}" to Exports.`
+          );
+        }
       }
-      showDialog('Saved', `${document.displayName} saved offline.`);
       onSaved?.();
     } catch (err) {
       showDialog('Save Failed', err instanceof Error ? err.message : 'Unable to write file');

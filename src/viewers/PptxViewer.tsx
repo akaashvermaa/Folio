@@ -20,7 +20,7 @@ import {
 } from '../engines/pptxEngine';
 import {
   readFileAsUint8Array,
-  writeUint8ArrayToFile,
+  saveBinaryDocument,
 } from '../services/documentCreator';
 import { showDialog } from '../store/useDialogStore';
 
@@ -142,8 +142,17 @@ export function PptxViewer({ document, theme, isEditing, onSaved }: Props) {
     setSaving(true);
     try {
       const bytes = await createPptxBytes(slides, document.displayName);
-      await writeUint8ArrayToFile(document.uri, bytes);
-      showDialog('Saved', `${document.displayName} saved offline.`);
+      const base = document.displayName.replace(/\.[^.]+$/, '');
+      const savedCopy = await saveBinaryDocument(
+        `${base}_edited.pptx`,
+        bytes,
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'Edits'
+      );
+      showDialog(
+        'Saved Edited Copy',
+        `Saved as "${savedCopy.displayName}" in Exports so your original slide layout stays intact.`
+      );
       onSaved?.();
     } catch (err) {
       showDialog('Save Failed', err instanceof Error ? err.message : 'Could not save PPTX');

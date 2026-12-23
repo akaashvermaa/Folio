@@ -10,12 +10,17 @@ export function redirectSystemPath({
   path: string;
   initial: boolean;
 }): string {
+  const lower = (path || '').toLowerCase();
   if (
-    !path ||
-    path.startsWith('content://') ||
-    path.startsWith('file://') ||
-    path.includes('provider') ||
-    path.includes('/item/')
+    !lower ||
+    lower.startsWith('content://') ||
+    lower.startsWith('file://') ||
+    lower.includes('provider') ||
+    lower.includes('.documents/') ||
+    lower.includes('.sapi/') ||
+    lower.includes('.storage/') ||
+    lower.includes('/item/') ||
+    lower.includes('/external/')
   ) {
     return '/';
   }

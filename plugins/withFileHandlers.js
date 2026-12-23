@@ -4,36 +4,55 @@ const SUPPORTED_MIME_TYPES = [
   'application/pdf',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.oasis.opendocument.text',
+  'application/rtf',
   'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.oasis.opendocument.spreadsheet',
   'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.presentation',
   'text/csv',
+  'application/csv',
   'text/comma-separated-values',
   'text/tab-separated-values',
   'text/plain',
   'text/markdown',
   'application/json',
   'application/xml',
+  'text/xml',
   'application/zip',
   'application/x-zip-compressed',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/octet-stream',
 ];
 
 const SUPPORTED_EXTENSIONS = [
   'pdf',
   'doc',
   'docx',
+  'odt',
+  'rtf',
   'xls',
   'xlsx',
+  'ods',
   'csv',
   'tsv',
   'ppt',
   'pptx',
+  'odp',
   'txt',
   'md',
   'json',
   'xml',
   'zip',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
 ];
 
 /**
@@ -80,32 +99,29 @@ function withFileHandlers(config) {
         ],
       });
 
-      // ACTION_VIEW by file extension fallback (for apps sending generic MIME types)
+      // ACTION_VIEW by file extension fallback (lowercase & uppercase for generic MIME senders)
       mainActivity['intent-filter'].push({
         $: { 'android:label': 'Folio File Handler' },
         action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
         category: [
           { $: { 'android:name': 'android.intent.category.DEFAULT' } },
         ],
-        data: SUPPORTED_EXTENSIONS.map((ext) => ({
-          $: {
-            'android:scheme': 'file',
-            'android:host': '*',
-            'android:pathPattern': `.*\\.${ext}`,
+        data: SUPPORTED_EXTENSIONS.flatMap((ext) => [
+          {
+            $: {
+              'android:scheme': 'file',
+              'android:host': '*',
+              'android:pathPattern': `.*\\.${ext}`,
+            },
           },
-        })),
-      });
-
-      // ACTION_SEND (Share Sheet from WhatsApp, Telegram, Gmail, Files)
-      mainActivity['intent-filter'].push({
-        $: { 'android:label': 'Save & Open in Folio' },
-        action: [{ $: { 'android:name': 'android.intent.action.SEND' } }],
-        category: [
-          { $: { 'android:name': 'android.intent.category.DEFAULT' } },
-        ],
-        data: SUPPORTED_MIME_TYPES.map((mime) => ({
-          $: { 'android:mimeType': mime },
-        })),
+          {
+            $: {
+              'android:scheme': 'file',
+              'android:host': '*',
+              'android:pathPattern': `.*\\.${ext.toUpperCase()}`,
+            },
+          },
+        ]),
       });
     }
 

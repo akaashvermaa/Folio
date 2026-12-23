@@ -8,15 +8,78 @@ import {
   isSupportedDocumentExtension,
 } from './fileCategorizer';
 import {
+  IndexedUriMeta,
   deleteDocumentRecord,
   findDuplicateDocument,
   getAllDocuments,
+  getAllIndexedUriMeta,
   getMetaValue,
   setMetaValue,
   upsertDocument,
 } from '../db/repository';
 import { DocumentRecord, ScanResult } from '../types/document';
 import { uint8ArrayToBase64 } from '../utils/base64';
+import { normalizeLocalFileUri } from './documentCreator';
+
+function safeDecodeUri(uri: string): string {
+  try {
+    return decodeURIComponent(uri);
+  } catch {
+    return uri;
+  }
+}
+
+function uriLookupKeys(uri: string): string[] {
+  const keys = new Set<string>([uri]);
+  if (uri.startsWith('file://')) {
+    keys.add(normalizeLocalFileUri(uri));
+  }
+  keys.add(safeDecodeUri(uri));
+  return Array.from(keys);
+}
+
+async function buildExistingUriIndex(): Promise<Map<string, IndexedUriMeta>> {
+  const map = new Map<string, IndexedUriMeta>();
+  const rows = await getAllIndexedUriMeta();
+  for (const row of rows) {
+    for (const key of uriLookupKeys(row.uri)) {
+      map.set(key, row);
+    }
+  }
+  return map;
+}
+
+function findExistingUriMeta(
+  index: Map<string, IndexedUriMeta>,
+  uri: string
+): IndexedUriMeta | undefined {
+  for (const key of uriLookupKeys(uri)) {
+    const hit = index.get(key);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function registerUriMeta(
+  index: Map<string, IndexedUriMeta>,
+  meta: IndexedUriMeta
+): void {
+  for (const key of uriLookupKeys(meta.uri)) {
+    index.set(key, meta);
+  }
+}
+
+function isFileUnchanged(
+  existing: IndexedUriMeta,
+  sizeBytes: number,
+  modifiedAt: number,
+  hasModTime: boolean
+): boolean {
+  if (existing.deletedAt !== null) return true;
+  if (existing.sizeBytes !== sizeBytes) return false;
+  if (!hasModTime) return true;
+  return Math.abs(existing.modifiedAt - modifiedAt) <= 2000;
+}
 
 export const APP_DIRS = {
   root: `${FileSystem.documentDirectory ?? ''}doccommand/`,
@@ -78,7 +141,7 @@ export async function importDocumentsViaPicker(): Promise<DocumentRecord[]> {
   const imported: DocumentRecord[] = [];
   for (const asset of result.assets) {
     try {
-      const safeName = (asset.name || `document_${Date.now()}`).replace(/[/\\:*?"<>|]/g, '_');
+      const safeName = (asset.name || `document_${Date.now()}`).replace(/[/\\:*?"<>|#%]/g, '_');
       const cleanedName = cleanDisplayName(safeName);
 
       // Deduplicate: if the same file (name + size) is already imported and exists on disk, reuse it
@@ -97,7 +160,7 @@ export async function importDocumentsViaPicker(): Promise<DocumentRecord[]> {
         }
       }
 
-      const destUri = `${APP_DIRS.imports}${Date.now()}_${safeName}`;
+      const destUri = `${APP_DIRS.imports}${Date.now()}_${encodeURIComponent(safeName)}`;
       const finalUri = await copyAssetSafely(asset.uri, destUri);
 
       let sizeBytes = asset.size ?? 0;
@@ -155,7 +218,15 @@ export async function grantAndScanAndroidFolder(): Promise<ScanResult> {
   }
 
   const savedRaw = await getMetaValue('saf_folders');
-  const savedFolders: string[] = savedRaw ? JSON.parse(savedRaw) : [];
+  let savedFolders: string[] = [];
+  if (savedRaw) {
+    try {
+      const parsed = JSON.parse(savedRaw);
+      if (Array.isArray(parsed)) savedFolders = parsed as string[];
+    } catch {
+      savedFolders = [];
+    }
+  }
   if (!savedFolders.includes(permissions.directoryUri)) {
     savedFolders.push(permissions.directoryUri);
     await setMetaValue('saf_folders', JSON.stringify(savedFolders));
@@ -166,17 +237,21 @@ export async function grantAndScanAndroidFolder(): Promise<ScanResult> {
   return folderResult;
 }
 
-export async function scanSafDirectoryUri(directoryUri: string): Promise<ScanResult> {
+export async function scanSafDirectoryUri(
+  directoryUri: string,
+  existingIndex?: Map<string, IndexedUriMeta>
+): Promise<ScanResult> {
   const started = Date.now();
   const result: ScanResult = { added: 0, updated: 0, skipped: 0, errors: [], durationMs: 0 };
 
   try {
+    const uriIndex = existingIndex ?? (await buildExistingUriIndex());
     const entries = await FileSystem.StorageAccessFramework.readDirectoryAsync(directoryUri);
     const sourceFolder = inferSourceFolder(directoryUri);
 
     for (const entryUri of entries) {
       try {
-        const decoded = decodeURIComponent(entryUri);
+        const decoded = safeDecodeUri(entryUri);
         const name = decoded.split('/').pop() || 'file';
         const meta = categorizeFile(name);
 
@@ -187,12 +262,39 @@ export async function scanSafDirectoryUri(directoryUri: string): Promise<ScanRes
 
         const info = await FileSystem.getInfoAsync(entryUri);
         const sizeBytes = info.exists && 'size' in info ? info.size : 0;
-        const modifiedAt =
+        const hasModTime = Boolean(
           info.exists && 'modificationTime' in info && info.modificationTime
+        );
+        const modifiedAt =
+          hasModTime && 'modificationTime' in info && info.modificationTime
             ? Math.round(info.modificationTime * 1000)
             : Date.now();
 
-        await upsertDocument({
+        const existing = findExistingUriMeta(uriIndex, entryUri);
+        if (existing) {
+          if (isFileUnchanged(existing, sizeBytes, modifiedAt, hasModTime)) {
+            result.skipped += 1;
+            continue;
+          }
+          await upsertDocument({
+            uri: existing.uri,
+            displayName: name,
+            extension: meta.extension,
+            category: meta.category,
+            mimeType: meta.mimeType,
+            sizeBytes,
+            modifiedAt,
+            lastOpenedAt: null,
+            sourceFolder,
+            contentHash: null,
+            extractedPreview: null,
+          });
+          registerUriMeta(uriIndex, { ...existing, sizeBytes, modifiedAt });
+          result.updated += 1;
+          continue;
+        }
+
+        const created = await upsertDocument({
           uri: entryUri,
           displayName: name,
           extension: meta.extension,
@@ -204,6 +306,13 @@ export async function scanSafDirectoryUri(directoryUri: string): Promise<ScanRes
           sourceFolder,
           contentHash: null,
           extractedPreview: null,
+        });
+        registerUriMeta(uriIndex, {
+          id: created.id,
+          uri: created.uri,
+          sizeBytes: created.sizeBytes,
+          modifiedAt: created.modifiedAt,
+          deletedAt: null,
         });
         result.added += 1;
       } catch (err) {
@@ -221,10 +330,13 @@ export async function scanSafDirectoryUri(directoryUri: string): Promise<ScanRes
 /**
  * Scans DocCommand's managed workspace folders + all previously granted Android SAF folders.
  */
-export async function runIncrementalScan(): Promise<ScanResult> {
+export async function runIncrementalScan(
+  sharedUriIndex?: Map<string, IndexedUriMeta>
+): Promise<ScanResult> {
   const started = Date.now();
   const total: ScanResult = { added: 0, updated: 0, skipped: 0, errors: [], durationMs: 0 };
   await ensureAppDirectories();
+  const uriIndex = sharedUriIndex ?? (await buildExistingUriIndex());
 
   const localDirs = [
     { dir: APP_DIRS.imports, source: 'Imported' },
@@ -239,22 +351,58 @@ export async function runIncrementalScan(): Promise<ScanResult> {
         const info = await FileSystem.getInfoAsync(fullUri);
         if (!info.exists || info.isDirectory) continue;
 
+        const sizeBytes = 'size' in info ? info.size : 0;
+        const hasModTime = Boolean('modificationTime' in info && info.modificationTime);
+        const modifiedAt =
+          hasModTime && 'modificationTime' in info && info.modificationTime
+            ? Math.round(info.modificationTime * 1000)
+            : Date.now();
+
+        const existing = findExistingUriMeta(uriIndex, fullUri);
+        if (existing) {
+          if (isFileUnchanged(existing, sizeBytes, modifiedAt, hasModTime)) {
+            total.skipped += 1;
+            continue;
+          }
+          const meta = categorizeFile(fileName);
+          await upsertDocument({
+            uri: existing.uri,
+            displayName: cleanDisplayName(fileName),
+            extension: meta.extension,
+            category: meta.category,
+            mimeType: meta.mimeType,
+            sizeBytes,
+            modifiedAt,
+            lastOpenedAt: null,
+            sourceFolder: source,
+            contentHash: null,
+            extractedPreview: null,
+          });
+          registerUriMeta(uriIndex, { ...existing, sizeBytes, modifiedAt });
+          total.updated += 1;
+          continue;
+        }
+
         const meta = categorizeFile(fileName);
-        await upsertDocument({
+        const created = await upsertDocument({
           uri: fullUri,
           displayName: cleanDisplayName(fileName),
           extension: meta.extension,
           category: meta.category,
           mimeType: meta.mimeType,
-          sizeBytes: 'size' in info ? info.size : 0,
-          modifiedAt:
-            'modificationTime' in info && info.modificationTime
-              ? Math.round(info.modificationTime * 1000)
-              : Date.now(),
+          sizeBytes,
+          modifiedAt,
           lastOpenedAt: null,
           sourceFolder: source,
           contentHash: null,
           extractedPreview: null,
+        });
+        registerUriMeta(uriIndex, {
+          id: created.id,
+          uri: created.uri,
+          sizeBytes: created.sizeBytes,
+          modifiedAt: created.modifiedAt,
+          deletedAt: null,
         });
         total.added += 1;
       }
@@ -265,9 +413,17 @@ export async function runIncrementalScan(): Promise<ScanResult> {
 
   if (Platform.OS === 'android') {
     const savedRaw = await getMetaValue('saf_folders');
-    const savedFolders: string[] = savedRaw ? JSON.parse(savedRaw) : [];
+    let savedFolders: string[] = [];
+    if (savedRaw) {
+      try {
+        const parsed = JSON.parse(savedRaw);
+        if (Array.isArray(parsed)) savedFolders = parsed as string[];
+      } catch {
+        savedFolders = [];
+      }
+    }
     for (const folderUri of savedFolders) {
-      const r = await scanSafDirectoryUri(folderUri);
+      const r = await scanSafDirectoryUri(folderUri, uriIndex);
       total.added += r.added;
       total.updated += r.updated;
       total.skipped += r.skipped;
@@ -282,7 +438,14 @@ export async function runIncrementalScan(): Promise<ScanResult> {
       if (isManagedAppFile(doc.uri)) {
         const info = await FileSystem.getInfoAsync(doc.uri);
         if (!info.exists) {
-          await deleteDocumentRecord(doc.id);
+          const normalized = normalizeLocalFileUri(doc.uri);
+          const normInfo =
+            normalized !== doc.uri
+              ? await FileSystem.getInfoAsync(normalized)
+              : null;
+          if (!normInfo?.exists) {
+            await deleteDocumentRecord(doc.id);
+          }
         }
       }
     }
@@ -316,6 +479,56 @@ export async function deleteManagedFileIfOwned(uri: string): Promise<void> {
   }
 }
 
+/**
+ * Physically renames a file on disk ONLY if it lives inside Folio's managed
+ * sandbox directories (e.g. imports from WhatsApp / third-party apps or Created).
+ * Returns the new URI on success, or the original URI if unmanaged or if moving fails.
+ */
+export async function renameManagedFileIfOwned(
+  uri: string,
+  newDisplayName: string
+): Promise<string> {
+  if (!isManagedAppFile(uri)) return uri;
+
+  // Preserve exact parent directory (including extracted ZIP subfolders under created/)
+  const lastSlash = uri.lastIndexOf('/');
+  const parentDir = lastSlash >= 0 ? uri.slice(0, lastSlash + 1) : '';
+  if (!parentDir) return uri;
+
+  const sanitized = newDisplayName
+    .trim()
+    .replace(/[/\\:*?"<>|#%]/g, '_')
+    .replace(/\s+/g, ' ');
+  if (!sanitized) return uri;
+
+  const lastDot = sanitized.lastIndexOf('.');
+  const hasExt = lastDot > 0 && lastDot < sanitized.length - 1;
+  const baseName = hasExt ? sanitized.slice(0, lastDot) : sanitized;
+  const ext = hasExt ? sanitized.slice(lastDot) : '';
+
+  try {
+    let candidateName = sanitized;
+    let targetUri = `${parentDir}${encodeURIComponent(candidateName)}`;
+    if (targetUri === uri) return uri;
+
+    // Avoid overwriting another managed file with the same name
+    let counter = 1;
+    while (counter < 100) {
+      const info = await FileSystem.getInfoAsync(targetUri);
+      if (!info.exists) break;
+      candidateName = `${baseName} (${counter})${ext}`;
+      targetUri = `${parentDir}${encodeURIComponent(candidateName)}`;
+      if (targetUri === uri) return uri;
+      counter += 1;
+    }
+
+    await FileSystem.moveAsync({ from: uri, to: targetUri });
+    return targetUri;
+  } catch {
+    return uri;
+  }
+}
+
 export interface StorageBreakdown {
   importsBytes: number;
   createdBytes: number;
@@ -330,7 +543,7 @@ async function getDirectoryBytes(dir: string): Promise<number> {
     const files = await FileSystem.readDirectoryAsync(dir);
     let total = 0;
     for (const f of files) {
-      const fi = await FileSystem.getInfoAsync(`${dir}${f}`);
+      const fi = await FileSystem.getInfoAsync(`${dir}${encodeURIComponent(f)}`);
       if (fi.exists && 'size' in fi) total += fi.size;
     }
     return total;
@@ -369,13 +582,18 @@ const ANDROID_DEVICE_SCAN_DIRS = [
     uri: 'file:///storage/emulated/0/Telegram/Telegram%20Documents/',
     source: 'Telegram',
   },
+  {
+    uri: 'file:///storage/emulated/0/Download/Telegram/',
+    source: 'Telegram',
+  },
 ];
 
 async function walkAndroidDirectory(
   dirUri: string,
   source: string,
   depth: number,
-  result: ScanResult
+  result: ScanResult,
+  uriIndex: Map<string, IndexedUriMeta>
 ): Promise<boolean> {
   if (depth > 3) return false;
   try {
@@ -388,7 +606,7 @@ async function walkAndroidDirectory(
         const info = await FileSystem.getInfoAsync(fullUri);
         if (!info.exists) continue;
         if (info.isDirectory) {
-          await walkAndroidDirectory(`${fullUri}/`, source, depth + 1, result);
+          await walkAndroidDirectory(`${fullUri}/`, source, depth + 1, result, uriIndex);
           continue;
         }
         const meta = categorizeFile(entryName);
@@ -397,12 +615,37 @@ async function walkAndroidDirectory(
           continue;
         }
         const sizeBytes = 'size' in info ? info.size : 0;
+        const hasModTime = Boolean('modificationTime' in info && info.modificationTime);
         const modifiedAt =
-          'modificationTime' in info && info.modificationTime
+          hasModTime && 'modificationTime' in info && info.modificationTime
             ? Math.round(info.modificationTime * 1000)
             : Date.now();
 
-        await upsertDocument({
+        const existing = findExistingUriMeta(uriIndex, fullUri);
+        if (existing) {
+          if (isFileUnchanged(existing, sizeBytes, modifiedAt, hasModTime)) {
+            result.skipped += 1;
+            continue;
+          }
+          await upsertDocument({
+            uri: existing.uri,
+            displayName: cleanDisplayName(entryName),
+            extension: meta.extension,
+            category: meta.category,
+            mimeType: meta.mimeType,
+            sizeBytes,
+            modifiedAt,
+            lastOpenedAt: null,
+            sourceFolder: source,
+            contentHash: null,
+            extractedPreview: null,
+          });
+          registerUriMeta(uriIndex, { ...existing, sizeBytes, modifiedAt });
+          result.updated += 1;
+          continue;
+        }
+
+        const created = await upsertDocument({
           uri: fullUri,
           displayName: cleanDisplayName(entryName),
           extension: meta.extension,
@@ -414,6 +657,13 @@ async function walkAndroidDirectory(
           sourceFolder: source,
           contentHash: null,
           extractedPreview: null,
+        });
+        registerUriMeta(uriIndex, {
+          id: created.id,
+          uri: created.uri,
+          sizeBytes: created.sizeBytes,
+          modifiedAt: created.modifiedAt,
+          deletedAt: null,
         });
         result.added += 1;
       } catch (entryErr) {
@@ -451,7 +701,8 @@ export async function scanAllDeviceDocuments(
 > {
   const started = Date.now();
   onProgress?.({ folder: 'Workspace', found: 0, progress: 0.1 });
-  const base = await runIncrementalScan();
+  const uriIndex = await buildExistingUriIndex();
+  const base = await runIncrementalScan(uriIndex);
   const deviceResult: ScanResult = {
     added: 0,
     updated: 0,
@@ -460,6 +711,8 @@ export async function scanAllDeviceDocuments(
     durationMs: 0,
   };
   const byFolder: Record<string, number> = {};
+
+  let readableDirCount = 0;
 
   if (Platform.OS === 'android') {
     const totalDirs = ANDROID_DEVICE_SCAN_DIRS.length;
@@ -471,7 +724,14 @@ export async function scanAllDeviceDocuments(
         found: base.added + deviceResult.added,
         progress: 0.15 + ((i + 0.5) / totalDirs) * 0.8,
       });
-      await walkAndroidDirectory(dir.uri, dir.source, 0, deviceResult);
+      const readable = await walkAndroidDirectory(
+        dir.uri,
+        dir.source,
+        0,
+        deviceResult,
+        uriIndex
+      );
+      if (readable) readableDirCount += 1;
       const delta = deviceResult.added - before;
       if (delta > 0) {
         byFolder[dir.source] = (byFolder[dir.source] ?? 0) + delta;
@@ -487,10 +747,13 @@ export async function scanAllDeviceDocuments(
 
   onProgress?.({ folder: 'Done', found: base.added, progress: 1 });
 
-  const foundAnyDeviceEntry = deviceResult.added + deviceResult.skipped > 0;
+  const foundAnyDeviceEntry =
+    deviceResult.added + deviceResult.updated + deviceResult.skipped > 0;
   return {
     ...base,
     byFolder,
+    // On Android 11+ scoped storage without MANAGE_EXTERNAL_STORAGE, readDirectoryAsync
+    // returns [] without throwing, so require at least one visible device entry.
     needsAllFilesPermission: Platform.OS === 'android' && !foundAnyDeviceEntry,
   };
 }
@@ -513,10 +776,19 @@ export async function hasDeviceStorageAccess(): Promise<boolean> {
 
 /**
  * Opens Android's exact "All files access" system permission screen for Folio.
- * Falls back to legacy READ_EXTERNAL_STORAGE request or App Info on older Android.
+ * Falls back to the generic All Files list or App Info on older Android.
  */
 export async function openAllFilesAccessSettings(): Promise<void> {
   if (Platform.OS !== 'android') return;
+
+  try {
+    await Linking.sendIntent('android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION', [
+      { key: 'android.provider.extra.APP_PACKAGE', value: 'com.phoneutility.folio' },
+    ]);
+    return;
+  } catch {
+    // Fall back to global All Files Access list
+  }
 
   try {
     await Linking.sendIntent('android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION');
@@ -526,12 +798,18 @@ export async function openAllFilesAccessSettings(): Promise<void> {
   }
 
   try {
-    await PermissionsAndroid.request(
-      PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE
-    );
+    const apiLevel = typeof Platform.Version === 'number' ? Platform.Version : 33;
+    if (apiLevel < 33) {
+      await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE
+      );
+      return;
+    }
   } catch {
-    await Linking.openSettings();
+    // Fall through to App Settings
   }
+
+  await Linking.openSettings();
 }
 
 export async function clearDocumentCache(): Promise<number> {
@@ -541,7 +819,7 @@ export async function clearDocumentCache(): Promise<number> {
     const files = await FileSystem.readDirectoryAsync(APP_DIRS.cache);
     let freed = 0;
     for (const f of files) {
-      const target = `${APP_DIRS.cache}${f}`;
+      const target = `${APP_DIRS.cache}${encodeURIComponent(f)}`;
       const fi = await FileSystem.getInfoAsync(target);
       if (fi.exists && 'size' in fi) freed += fi.size;
       await FileSystem.deleteAsync(target, { idempotent: true });

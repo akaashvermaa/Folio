@@ -101,17 +101,17 @@ const EXTENSION_MAP: Record<string, ExtensionSpec> = {
   doc: {
     category: 'doc',
     mimeType: 'application/msword',
-    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'docx' },
+    capabilities: { canView: false, canEdit: false, canExportPdf: false, viewerType: 'unsupported' },
   },
   rtf: {
     category: 'doc',
     mimeType: 'application/rtf',
-    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'text' },
+    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'text' },
   },
   odt: {
     category: 'doc',
     mimeType: 'application/vnd.oasis.opendocument.text',
-    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'docx' },
+    capabilities: { canView: false, canEdit: false, canExportPdf: false, viewerType: 'unsupported' },
   },
 
   // Spreadsheets & Delimited
@@ -133,7 +133,7 @@ const EXTENSION_MAP: Record<string, ExtensionSpec> = {
   xls: {
     category: 'sheet',
     mimeType: 'application/vnd.ms-excel',
-    capabilities: { canView: true, canEdit: true, canExportPdf: true, viewerType: 'spreadsheet' },
+    capabilities: { canView: true, canEdit: false, canExportPdf: true, viewerType: 'spreadsheet' },
   },
   ods: {
     category: 'sheet',
@@ -150,12 +150,12 @@ const EXTENSION_MAP: Record<string, ExtensionSpec> = {
   ppt: {
     category: 'slide',
     mimeType: 'application/vnd.ms-powerpoint',
-    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'pptx' },
+    capabilities: { canView: false, canEdit: false, canExportPdf: false, viewerType: 'unsupported' },
   },
   odp: {
     category: 'slide',
     mimeType: 'application/vnd.oasis.opendocument.presentation',
-    capabilities: { canView: true, canEdit: false, canExportPdf: false, viewerType: 'pptx' },
+    capabilities: { canView: false, canEdit: false, canExportPdf: false, viewerType: 'unsupported' },
   },
 
   // Text, Markdown, Config & Code
@@ -373,7 +373,12 @@ export function categorizeFile(filename: string, mimeType?: string): {
 }
 
 export function inferSourceFolder(uriOrPath: string): string {
-  const decoded = decodeURIComponent(uriOrPath || '').toLowerCase();
+  let decoded = (uriOrPath || '').toLowerCase();
+  try {
+    decoded = decodeURIComponent(uriOrPath || '').toLowerCase();
+  } catch {
+    // Keep raw lowercased URI if it contains an unescaped '%'
+  }
   if (decoded.includes('whatsapp')) return 'WhatsApp';
   if (decoded.includes('telegram')) return 'Telegram';
   if (decoded.includes('download')) return 'Downloads';

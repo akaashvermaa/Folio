@@ -128,6 +128,23 @@ From `README.md`:
 
 ## 6. Session Log
 
+### 2026-12-23 — External File Rename, Incremental Rescan Dedup, Full Pre-Release Audit & Local APK Build
+- **External File Rename (WhatsApp / Third-Party Apps)**:
+  - Tagged OS intent opens with `source=external` in `app/_layout.tsx` and added a monochrome **Opened from WhatsApp / External App + Rename** bar in `app/viewer/[id].tsx`, plus an inline extension badge and filename sanitization in `src/components/RenameModal.tsx`.
+  - Added `renameManagedFileIfOwned` in `src/services/fileScanner.ts` and updated `renameDocumentRecord` (`src/db/repository.ts`) + `renameDoc` (`src/store/useDocumentStore.ts`) so managed imports are physically renamed on disk (preserving subfolders, avoiding collisions and SQLite `UNIQUE(uri)` conflicts) so Share/Export uses the new filename.
+- **Incremental Rescan Deduplication**:
+  - Added `getAllIndexedUriMeta()` in `src/db/repository.ts` and normalized URI lookup in `src/services/fileScanner.ts` so `scanAllDeviceDocuments`, `runIncrementalScan`, and `scanSafDirectoryUri` skip unchanged/trashed files (zero DB writes), track modified files as `updated`, and only add genuinely new files. Updated `app/(tabs)/settings.tsx` scan summary accordingly.
+- **Full Pre-Release Audit Fixes (Critical, High & Medium)**:
+  - **SQLite & Store**: Safe FTS5 token quoting + `LIKE` fallback, folder/favorites/tag/sort-aware search with sequence cancellation, transactional `upsertDocument` (`withExclusiveTransactionAsync(async (txn) => ...)`), `updateDocumentFileMeta` on edits, `clearExportsFromView` FTS sync, and persisted `darkMode`.
+  - **Intents, Scanner & Sharing**: Safe `decodeURIComponent` in `inferSourceFolder`, copy instead of move for external `file://` intents, `#`/`%` filename sanitization + percent-encoding, case-insensitive `+native-intent.tsx` provider matching, auto-scan on `AppState` resume after granting All Files Access, `Download/Telegram/` scan path, `shareDocumentSafely` (stages SAF `content://` URIs to cache), and read-before-create SAF exports.
+  - **Viewers & Engines**: Encrypted PDF guard + WinAnsi sanitization in `annotatePdfPage`, non-destructive `Edits/` saves for DOCX/PPTX and external/read-only files, streamed CSV truncation guard, active formula-bar commit before save, clean unsupported-format UX for legacy `.doc`/`.ppt`/`.odt`/`.odp`, WebView hardening (`isEvalSupported: false`, scroll/observer cleanup, Markdown HTML sanitization), and 35 MB cap + thumbnail race fix in `app/pdf-organizer/[id].tsx`.
+  - **Storage & UI**: Fixed infinite Duplicates deep-scan loop (exclude `>20 MB` from `unhashedCollisionCount` + ref guard), 35 MB cap on Cleanup 1-tap Compress, deselect on "Keep Both", `useFocusEffect` stats refresh in Settings, recycled `SwipeableDocRow` reset, and async error handling in dialogs/toasts/folder creation.
+  - **Native / APK Prep**: Added `android.versionCode: 2` and dark root `backgroundColor` in `app.config.ts`, `arm64-v8a,armeabi-v7a` in `package.json`, expanded MIME types & uppercase extensions (and removed unhandled `ACTION_SEND`) in `plugins/withFileHandlers.js`, and hardened `NativePdfRendererModule.kt` (URL-decoding, `content://`, 0-page check, bitmap bounds, `finally { recycle() }`, thread lock).
+- **Verification, OTA & Local Release APK**:
+  - Verified `npm run typecheck` (0 errors) and `npm test` (8/8 suites, 35/35 tests passing).
+  - Published Android OTA update to EAS `preview` branch (`9ccc2aba-9989-47ae-aaeb-a1d0df240cbb`).
+  - Built fresh local signed Android APK (`folio.apk`, 59.4 MB, `versionCode: 2`, `arm64-v8a` + `armeabi-v7a`, `preview` channel).
+
 ### 2026-12-23 — SQLite `deleted_at` Migration Fix, WhatsApp `content://` Intent & Scan Hardening
 - **Root Cause Fixed**: Existing installs created before `25ec967` failed on every SQLite call with `no such column: deleted_at` because `SCHEMA_SQL` in `src/db/schema.ts` ran `CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(deleted_at)` before `getDatabase()` ran the `ALTER TABLE documents ADD COLUMN deleted_at INTEGER` migration.
   - Removed `idx_documents_deleted` from `SCHEMA_SQL` (`src/db/schema.ts`).

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Platform } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
@@ -11,6 +11,7 @@ import { handleIncomingFileUrl } from '../src/services/intentHandler';
 import {
   hasDeviceStorageAccess,
   openAllFilesAccessSettings,
+  scanAllDeviceDocuments,
 } from '../src/services/fileScanner';
 import { getMetaValue, setMetaValue } from '../src/db/repository';
 import { getTheme } from '../src/theme/colors';
@@ -26,12 +27,14 @@ export default function RootLayout() {
   const darkMode = useDocumentStore((s) => s.darkMode);
   const theme = getTheme(darkMode);
   const [showWelcome, setShowWelcome] = useState(true);
+  const pendingStorageScanRef = useRef(false);
 
   useEffect(() => {
-    void hydrate();
+    void hydrate().catch((err) => console.error('[Folio Hydrate]', err));
 
     let lastHandledUrl: string | null = null;
     let lastHandledAt = 0;
+    let navTimer: ReturnType<typeof setTimeout> | null = null;
 
     const processUrl = async (url: string | null) => {
       if (!url) return;
@@ -48,8 +51,9 @@ export default function RootLayout() {
           setShowWelcome(false);
           await refreshDocuments();
           // Defer slightly so expo-router's +native-intent '/' redirect settles first
-          setTimeout(() => {
-            router.push(`/viewer/${doc.id}`);
+          if (navTimer) clearTimeout(navTimer);
+          navTimer = setTimeout(() => {
+            router.push(`/viewer/${doc.id}?source=external`);
           }, 180);
         }
       } catch (err) {
@@ -60,12 +64,31 @@ export default function RootLayout() {
       }
     };
 
-    void Linking.getInitialURL().then(processUrl);
+    void Linking.getInitialURL()
+      .then(processUrl)
+      .catch((err) => console.error('[Folio InitialURL]', err));
     const sub = Linking.addEventListener('url', ({ url }) => {
       void processUrl(url);
     });
-    return () => sub.remove();
+    return () => {
+      sub.remove();
+      if (navTimer) clearTimeout(navTimer);
+    };
   }, [hydrate, refreshDocuments, router]);
+
+  // Auto-scan device folders as soon as the user returns from granting All Files Access
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && pendingStorageScanRef.current) {
+        pendingStorageScanRef.current = false;
+        void scanAllDeviceDocuments()
+          .then(() => refreshDocuments())
+          .catch((err) => console.error('[Folio ResumeScan]', err));
+      }
+    });
+    return () => sub.remove();
+  }, [refreshDocuments]);
 
   // Ask once for Android All Files Access after welcome splash finishes
   useEffect(() => {
@@ -85,7 +108,10 @@ export default function RootLayout() {
             { text: 'Not Now', style: 'cancel' },
             {
               text: 'Grant Access',
-              onPress: () => void openAllFilesAccessSettings(),
+              onPress: () => {
+                pendingStorageScanRef.current = true;
+                void openAllFilesAccessSettings();
+              },
             },
           ]
         );

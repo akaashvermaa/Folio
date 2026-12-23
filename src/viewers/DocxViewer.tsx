@@ -20,6 +20,7 @@ import { createPdfFromText } from '../engines/pdfEngine';
 import { APP_DIRS, ensureAppDirectories } from '../services/fileScanner';
 import {
   readFileAsUint8Array,
+  saveBinaryDocument,
   writeUint8ArrayToFile,
 } from '../services/documentCreator';
 import { upsertDocument } from '../db/repository';
@@ -212,9 +213,18 @@ export function DocxViewer({ document, theme, isEditing, onSaved }: Props) {
     try {
       const blocks = textToDocxBlocks(draftText);
       const bytes = await createDocxBytes(blocks, document.displayName);
-      await writeUint8ArrayToFile(document.uri, bytes);
+      const base = document.displayName.replace(/\.[^.]+$/, '');
+      const savedCopy = await saveBinaryDocument(
+        `${base}_edited.docx`,
+        bytes,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Edits'
+      );
       setDocxBase64(uint8ArrayToBase64(bytes));
-      showDialog('Saved', `${document.displayName} updated offline.`);
+      showDialog(
+        'Saved Edited Copy',
+        `Saved as "${savedCopy.displayName}" in Exports so your original formatting stays intact.`
+      );
       onSaved?.();
     } catch (err) {
       showDialog('Save Failed', err instanceof Error ? err.message : 'Could not save DOCX');
@@ -226,9 +236,11 @@ export function DocxViewer({ document, theme, isEditing, onSaved }: Props) {
   const handleExportPdf = async () => {
     try {
       await ensureAppDirectories();
-      const baseName = document.displayName.replace(/\.[^.]+$/, '');
+      const baseName = document.displayName
+        .replace(/\.[^.]+$/, '')
+        .replace(/[/\\:*?"<>|#%]/g, '_');
       const pdfName = `${baseName}.pdf`;
-      const pdfUri = `${APP_DIRS.created}${Date.now()}_${pdfName}`;
+      const pdfUri = `${APP_DIRS.created}${Date.now()}_${encodeURIComponent(pdfName)}`;
       const pdfBytes = await createPdfFromText(baseName, draftText);
       await writeUint8ArrayToFile(pdfUri, pdfBytes);
       await upsertDocument({

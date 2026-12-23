@@ -101,105 +101,109 @@ export async function upsertDocument(
   }
 ): Promise<DocumentRecord> {
   const db = await getDatabase();
-  const existing = await db.getFirstAsync<DocumentRow>(
-    'SELECT * FROM documents WHERE uri = ?',
-    [input.uri]
-  );
+  let resultId = '';
 
-  const now = Date.now();
-  if (existing) {
-    // Preserve cleared Exports ('Library') and user-renamed display names across background rescans
-    const nextSourceFolder =
-      existing.source_folder === 'Library' &&
-      (input.sourceFolder === 'Created' || input.sourceFolder === 'Edits')
-        ? 'Library'
-        : input.sourceFolder;
-    const nextDisplayName = existing.display_name || input.displayName;
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const existing = await txn.getFirstAsync<DocumentRow>(
+      'SELECT * FROM documents WHERE uri = ?',
+      [input.uri]
+    );
 
-    await db.runAsync(
-      `UPDATE documents SET
-        display_name = ?,
-        extension = ?,
-        category = ?,
-        mime_type = ?,
-        size_bytes = ?,
-        modified_at = ?,
-        source_folder = ?,
-        content_hash = COALESCE(?, content_hash),
-        extracted_preview = COALESCE(?, extracted_preview)
-       WHERE id = ?`,
+    const now = Date.now();
+    if (existing) {
+      // Preserve cleared Exports ('Library') and user-renamed display names across background rescans
+      const nextSourceFolder =
+        existing.source_folder === 'Library' &&
+        (input.sourceFolder === 'Created' || input.sourceFolder === 'Edits')
+          ? 'Library'
+          : input.sourceFolder;
+      const nextDisplayName = existing.display_name || input.displayName;
+
+      await txn.runAsync(
+        `UPDATE documents SET
+          display_name = ?,
+          extension = ?,
+          category = ?,
+          mime_type = ?,
+          size_bytes = ?,
+          modified_at = ?,
+          source_folder = ?,
+          content_hash = COALESCE(?, content_hash),
+          extracted_preview = COALESCE(?, extracted_preview)
+         WHERE id = ?`,
+        [
+          nextDisplayName,
+          input.extension,
+          input.category,
+          input.mimeType,
+          input.sizeBytes,
+          input.modifiedAt,
+          nextSourceFolder,
+          input.contentHash,
+          input.extractedPreview,
+          existing.id,
+        ]
+      );
+
+      await txn.runAsync('DELETE FROM documents_fts WHERE document_id = ?', [existing.id]);
+      await txn.runAsync(
+        `INSERT INTO documents_fts (document_id, display_name, extension, source_folder, extracted_preview)
+         VALUES (?, ?, ?, ?, ?)`,
+        [
+          existing.id,
+          nextDisplayName,
+          input.extension,
+          nextSourceFolder,
+          input.extractedPreview ?? existing.extracted_preview ?? '',
+        ]
+      );
+
+      resultId = existing.id;
+      return;
+    }
+
+    const id = input.id ?? generateId('doc');
+    await txn.runAsync(
+      `INSERT INTO documents (
+        id, uri, display_name, extension, category, mime_type, size_bytes,
+        modified_at, last_opened_at, source_folder, is_favorite, content_hash,
+        extracted_preview, cloud_provider, cloud_sync_status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        nextDisplayName,
+        id,
+        input.uri,
+        input.displayName,
         input.extension,
         input.category,
         input.mimeType,
         input.sizeBytes,
         input.modifiedAt,
-        nextSourceFolder,
+        input.lastOpenedAt,
+        input.sourceFolder,
+        input.isFavorite ? 1 : 0,
         input.contentHash,
         input.extractedPreview,
-        existing.id,
+        input.cloudProvider ?? 'none',
+        input.cloudSyncStatus ?? 'local',
+        now,
       ]
     );
 
-    await db.runAsync('DELETE FROM documents_fts WHERE document_id = ?', [existing.id]);
-    await db.runAsync(
+    await txn.runAsync('DELETE FROM documents_fts WHERE document_id = ?', [id]);
+    await txn.runAsync(
       `INSERT INTO documents_fts (document_id, display_name, extension, source_folder, extracted_preview)
        VALUES (?, ?, ?, ?, ?)`,
-      [
-        existing.id,
-        nextDisplayName,
-        input.extension,
-        nextSourceFolder,
-        input.extractedPreview ?? existing.extracted_preview ?? '',
-      ]
+      [id, input.displayName, input.extension, input.sourceFolder, input.extractedPreview ?? '']
     );
 
-    const updated = await db.getFirstAsync<DocumentRow>(
-      'SELECT * FROM documents WHERE id = ?',
-      [existing.id]
-    );
-    return mapRowToDocument(updated!);
-  }
+    resultId = id;
+  });
 
-  const id = input.id ?? generateId('doc');
-  await db.runAsync(
-    `INSERT INTO documents (
-      id, uri, display_name, extension, category, mime_type, size_bytes,
-      modified_at, last_opened_at, source_folder, is_favorite, content_hash,
-      extracted_preview, cloud_provider, cloud_sync_status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      input.uri,
-      input.displayName,
-      input.extension,
-      input.category,
-      input.mimeType,
-      input.sizeBytes,
-      input.modifiedAt,
-      input.lastOpenedAt,
-      input.sourceFolder,
-      input.isFavorite ? 1 : 0,
-      input.contentHash,
-      input.extractedPreview,
-      input.cloudProvider ?? 'none',
-      input.cloudSyncStatus ?? 'local',
-      now,
-    ]
-  );
-
-  await db.runAsync(
-    `INSERT INTO documents_fts (document_id, display_name, extension, source_folder, extracted_preview)
-     VALUES (?, ?, ?, ?, ?)`,
-    [id, input.displayName, input.extension, input.sourceFolder, input.extractedPreview ?? '']
-  );
-
-  const created = await db.getFirstAsync<DocumentRow>(
+  const saved = await db.getFirstAsync<DocumentRow>(
     'SELECT * FROM documents WHERE id = ?',
-    [id]
+    [resultId]
   );
-  return mapRowToDocument(created!);
+  return mapRowToDocument(saved!);
 }
 
 export async function getAllDocuments(options?: {
@@ -260,56 +264,134 @@ export async function getAllDocuments(options?: {
 
 export async function searchDocuments(
   query: string,
-  category?: DocumentCategory | 'all'
+  optionsOrCategory?:
+    | DocumentCategory
+    | 'all'
+    | {
+        category?: DocumentCategory | 'all';
+        favoritesOnly?: boolean;
+        collectionId?: string;
+        tagId?: string;
+        sortBy?: 'modified' | 'opened' | 'name' | 'size';
+      }
 ): Promise<DocumentRecord[]> {
+  const options =
+    typeof optionsOrCategory === 'string' || optionsOrCategory === undefined
+      ? { category: optionsOrCategory }
+      : optionsOrCategory;
+
   const trimmed = query.trim();
   if (!trimmed) {
-    return getAllDocuments({ category });
+    return getAllDocuments(options);
   }
   const db = await getDatabase();
-  const safeFts = trimmed
-    .replace(/["'*^()]/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((tok) => `${tok}*`)
-    .join(' ');
 
-  const params: (string | number)[] = [];
-  let categoryFilter = '';
-  if (category && category !== 'all') {
-    categoryFilter = 'AND d.category = ?';
+  // Strip punctuation/operators and quote each FTS5 token so '-', '.', ':', '+', 'AND/OR/NOT' never throw syntax errors
+  const safeTokens = trimmed
+    .replace(/[^a-zA-Z0-9\u00C0-\u024F\u0900-\u097F]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const safeFts = safeTokens.map((tok) => `"${tok.replace(/"/g, '')}"*`).join(' ');
+
+  let joinSql = '';
+  const filterClauses: string[] = [];
+  const filterParams: (string | number)[] = [];
+
+  if (options.collectionId) {
+    joinSql += ' INNER JOIN document_collections dc ON dc.document_id = d.id ';
+    filterClauses.push('dc.collection_id = ?');
+    filterParams.push(options.collectionId);
+  }
+  if (options.tagId) {
+    joinSql += ' INNER JOIN document_tags dt ON dt.document_id = d.id ';
+    filterClauses.push('dt.tag_id = ?');
+    filterParams.push(options.tagId);
+  }
+  if (options.category && options.category !== 'all') {
+    filterClauses.push('d.category = ?');
+    filterParams.push(options.category);
+  }
+  if (options.favoritesOnly) {
+    filterClauses.push('d.is_favorite = 1');
+  }
+
+  const extraFilterSql = filterClauses.length ? `AND ${filterClauses.join(' AND ')}` : '';
+  let orderSql = 'ORDER BY d.modified_at DESC';
+  switch (options.sortBy) {
+    case 'opened':
+      orderSql = 'ORDER BY COALESCE(d.last_opened_at, 0) DESC, d.modified_at DESC';
+      break;
+    case 'name':
+      orderSql = 'ORDER BY LOWER(d.display_name) ASC';
+      break;
+    case 'size':
+      orderSql = 'ORDER BY d.size_bytes DESC';
+      break;
   }
 
   if (safeFts) {
-    params.push(safeFts);
-    if (category && category !== 'all') params.push(category);
-    const ftsRows = await db.getAllAsync<DocumentRow>(
-      `SELECT d.* FROM documents d
-       INNER JOIN documents_fts fts ON fts.document_id = d.id
-       WHERE d.deleted_at IS NULL AND documents_fts MATCH ? ${categoryFilter}
-       ORDER BY rank, d.modified_at DESC
-       LIMIT 200`,
-      params
-    );
-    if (ftsRows.length > 0) {
-      return ftsRows.map(mapRowToDocument);
+    try {
+      const ftsOrderSql = options.sortBy ? orderSql : 'ORDER BY rank, d.modified_at DESC';
+      const ftsRows = await db.getAllAsync<DocumentRow>(
+        `SELECT d.* FROM documents d
+         INNER JOIN documents_fts fts ON fts.document_id = d.id
+         ${joinSql}
+         WHERE d.deleted_at IS NULL AND documents_fts MATCH ? ${extraFilterSql}
+         ${ftsOrderSql}
+         LIMIT 200`,
+        [safeFts, ...filterParams]
+      );
+      if (ftsRows.length > 0) {
+        return ftsRows.map(mapRowToDocument);
+      }
+    } catch {
+      // Fall through to safe LIKE substring match on any FTS5 edge case
     }
   }
 
   // Fallback substring match for partial filenames or symbols
   const likeParam = `%${trimmed.toLowerCase()}%`;
-  const likeParams: (string | number)[] = [likeParam, likeParam, likeParam];
-  if (category && category !== 'all') likeParams.push(category);
-
   const rows = await db.getAllAsync<DocumentRow>(
     `SELECT d.* FROM documents d
+     ${joinSql}
      WHERE d.deleted_at IS NULL AND (LOWER(d.display_name) LIKE ? OR LOWER(d.extension) LIKE ? OR LOWER(d.source_folder) LIKE ?)
-     ${categoryFilter}
-     ORDER BY d.modified_at DESC
+     ${extraFilterSql}
+     ${orderSql}
      LIMIT 200`,
-    likeParams
+    [likeParam, likeParam, likeParam, ...filterParams]
   );
   return rows.map(mapRowToDocument);
+}
+
+export interface IndexedUriMeta {
+  id: string;
+  uri: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  deletedAt: number | null;
+}
+
+/**
+ * Returns lightweight URI + size + mtime metadata for all documents (including trashed)
+ * so incremental/device scans skip unchanged files without rewriting SQLite or FTS5.
+ */
+export async function getAllIndexedUriMeta(): Promise<IndexedUriMeta[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    id: string;
+    uri: string;
+    size_bytes: number;
+    modified_at: number;
+    deleted_at: number | null;
+  }>('SELECT id, uri, size_bytes, modified_at, deleted_at FROM documents');
+  return rows.map((r) => ({
+    id: r.id,
+    uri: r.uri,
+    sizeBytes: r.size_bytes,
+    modifiedAt: r.modified_at,
+    deletedAt: r.deleted_at ?? null,
+  }));
 }
 
 export async function getDocumentById(id: string): Promise<DocumentRecord | null> {
@@ -364,6 +446,24 @@ export async function clearExportsFromView(): Promise<void> {
   await db.runAsync(
     `UPDATE documents SET source_folder = 'Library' WHERE source_folder IN ('Edits', 'Created')`
   );
+  await db.runAsync(
+    `UPDATE documents_fts SET source_folder = 'Library' WHERE source_folder IN ('Edits', 'Created')`
+  );
+}
+
+/**
+ * Updates size, mtime, and clears stale content_hash after an in-place document edit.
+ */
+export async function updateDocumentFileMeta(
+  id: string,
+  sizeBytes: number,
+  modifiedAt = Date.now()
+): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync(
+    'UPDATE documents SET size_bytes = ?, modified_at = ?, content_hash = NULL WHERE id = ?',
+    [sizeBytes, modifiedAt, id]
+  );
 }
 
 export async function toggleFavorite(id: string): Promise<boolean> {
@@ -378,17 +478,42 @@ export async function toggleFavorite(id: string): Promise<boolean> {
   return next === 1;
 }
 
-export async function renameDocumentRecord(id: string, newDisplayName: string): Promise<void> {
+export async function renameDocumentRecord(
+  id: string,
+  newDisplayName: string,
+  newUri?: string
+): Promise<DocumentRecord | null> {
   const db = await getDatabase();
-  await db.runAsync('UPDATE documents SET display_name = ?, modified_at = ? WHERE id = ?', [
-    newDisplayName,
-    Date.now(),
-    id,
-  ]);
+  const now = Date.now();
+  let canUpdateUri = false;
+  if (newUri) {
+    const conflict = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM documents WHERE uri = ? AND id != ?',
+      [newUri, id]
+    );
+    canUpdateUri = !conflict;
+  }
+
+  if (canUpdateUri && newUri) {
+    await db.runAsync(
+      'UPDATE documents SET display_name = ?, uri = ?, modified_at = ? WHERE id = ?',
+      [newDisplayName, newUri, now, id]
+    );
+  } else {
+    await db.runAsync(
+      'UPDATE documents SET display_name = ?, modified_at = ? WHERE id = ?',
+      [newDisplayName, now, id]
+    );
+  }
   await db.runAsync('UPDATE documents_fts SET display_name = ? WHERE document_id = ?', [
     newDisplayName,
     id,
   ]);
+  const updated = await db.getFirstAsync<DocumentRow>(
+    'SELECT * FROM documents WHERE id = ?',
+    [id]
+  );
+  return updated ? mapRowToDocument(updated) : null;
 }
 
 export async function deleteDocumentRecord(id: string): Promise<void> {

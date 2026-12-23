@@ -9,7 +9,7 @@
     "web": "expo start --web",
     "prebuild": "expo prebuild",
     "build:apk": "eas build -p android --profile preview",
-    "build:apk:local": "EAS_LOCAL_BUILD_WORKINGDIR=$HOME/Android/eas-work ORG_GRADLE_PROJECT_reactNativeArchitectures=arm64-v8a GRADLE_OPTS='-Xmx2048m -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false' eas build -p android --profile preview --local --output folio.apk",
+    "build:apk:local": "EAS_LOCAL_BUILD_WORKINGDIR=$HOME/Android/eas-work ORG_GRADLE_PROJECT_reactNativeArchitectures=arm64-v8a,armeabi-v7a GRADLE_OPTS='-Xmx2048m -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false' eas build -p android --profile preview --local --output folio.apk",
     "update:ota": "eas update --branch preview --message",
     "typecheck": "tsc --noEmit",
     "test": "jest",

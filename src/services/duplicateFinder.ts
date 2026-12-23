@@ -189,10 +189,11 @@ export function analyzeStorageAndDuplicates(
     .filter((item) => item.fileCount > 0)
     .sort((a, b) => b.totalBytes - a.totalBytes);
 
-  // Count size collisions that don't have a contentHash yet (for Deep Scan badge)
+  // Count size collisions that are hashable (<= 20 MB) and don't have a contentHash yet
+  const MAX_HASHABLE_BYTES = 20 * 1024 * 1024;
   const sizeBuckets = new Map<number, DocumentRecord[]>();
   for (const doc of documents) {
-    if (doc.sizeBytes > 0) {
+    if (doc.sizeBytes > 0 && doc.sizeBytes <= MAX_HASHABLE_BYTES) {
       const list = sizeBuckets.get(doc.sizeBytes) ?? [];
       list.push(doc);
       sizeBuckets.set(doc.sizeBytes, list);

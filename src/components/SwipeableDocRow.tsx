@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Animated,
   PanResponder,
@@ -11,6 +11,7 @@ import { Pencil, Pin, Trash2 } from 'lucide-react-native';
 import { ThemeColors } from '../theme/colors';
 
 interface Props {
+  itemKey?: string;
   children: React.ReactNode;
   theme: ThemeColors;
   isPinned: boolean;
@@ -24,6 +25,7 @@ const LEFT_OPEN_X = 76;
 const RIGHT_OPEN_X = -142;
 
 export function SwipeableDocRow({
+  itemKey,
   children,
   theme,
   isPinned,
@@ -34,6 +36,12 @@ export function SwipeableDocRow({
 }: Props) {
   const translateX = useRef(new Animated.Value(0)).current;
   const currentOffset = useRef(0);
+
+  // Reset swipe offset when FlashList recycles this row for a different document
+  useEffect(() => {
+    currentOffset.current = 0;
+    translateX.setValue(0);
+  }, [itemKey, translateX]);
 
   const snapTo = (toValue: number) => {
     currentOffset.current = toValue;
